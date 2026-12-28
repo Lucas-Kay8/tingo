@@ -627,8 +627,7 @@ impl AppState {
     }
 
     /// 生成纪要：流式写进 job.minutes，写完存到会议文件夹。`extra` 是这场会议额外填的热词。
-    fn run_summarize(&self, id: &str, tr: &Transcript, dir: &Path, extra: &[String]) -> Result<(), String> {
-        let cfg = self.config();
+    fn run_summarize(&self, id: &str, tr: &Transcript, dir: &Path, extra: &[String], cfg: Config, notes: &[Note]) -> Result<(), String> {
         let mut hotwords = cfg.hotwords.clone();
         hotwords.extend(
             extra
@@ -639,12 +638,13 @@ impl AppState {
         );
         self.update(id, |j| j.state = "summarizing".into());
         let mut last_draft: Option<Instant> = None;
-        let result = summarize::summarize(
+        let result = summarize::summarize_with_notes(
             tr,
             &cfg.llm,
             meetings::meeting_date(dir),
             &hotwords,
             &cfg.minutes_language,
+            notes,
             Hooks {
                 on_token: &mut |t| {
                     self.update(id, |j| j.minutes.push_str(t));
@@ -702,7 +702,7 @@ impl AppState {
 
     /// 原生外壳由用户明确选择在线或离线生成，录音和转写不隐式发送给在线服务。
     fn run_auto_minutes(&self, id: &str, tr: &Transcript, dir: &Path, extra: &[String]) -> Result<(), String> {
-        if self.auto_minutes { self.run_summarize(id, tr, dir, extra) } else { Ok(()) }
+        if self.auto_minutes { self.run_summarize(id, tr, dir, extra, self.config(), &[]) } else { Ok(()) }
     }
 
     /// 处理录音文件：解码 → 分段转写 → 存转写 → 生成纪要。
@@ -1882,16 +1882,38 @@ async fn delete_minutes_history(State(s): State<Shared>, UrlPath((id, version)):
     Ok(Json(json!({"ok": true})))
 }
 
+// 仅这一次手动生成可以带笔记。确认后即使修改了设置，也不能把笔记送到另一个服务。
+#[derive(Deserialize)]
+struct IncludeNotes {
+    notes_revision: String,
+    model: String,
+    base_url: String,
+    obsidian_auto: bool,
+}
+
+fn selected_notes(dir: &Path, cfg: &Config, consent: Option<Json<IncludeNotes>>) -> ApiResult<Vec<Note>> {
+    let Some(Json(r)) = consent else { return Ok(vec![]) };
+    let notes = notes::load(dir).map_err(server_error)?;
+    if notes.is_empty() || r.notes_revision != notes::revision(&notes) || r.model != cfg.llm.model
+        || r.base_url != cfg.llm.base_url || r.obsidian_auto != cfg.obsidian.auto {
+        return Err(ApiError(StatusCode::CONFLICT, tr("笔记或模型设置已更新，请重新确认", "Notes or model settings changed. Please confirm again.").into()));
+    }
+    Ok(notes)
+}
+
 async fn post_summarize(
     State(s): State<Shared>,
     UrlPath(id): UrlPath<String>,
+    consent: Option<Json<IncludeNotes>>,
 ) -> ApiResult<Json<Job>> {
     let dir = s.folder(&id)?;
+    let cfg = s.config();
+    let notes = selected_notes(&dir, &cfg, consent)?;
     let tr = Transcript::load(&dir.join(TRANSCRIPT_JSON))
         .map_err(|_| bad(tr("还没有转写，不能生成纪要", "No transcript yet, so minutes can't be generated")))?;
     let job = Job::new("summarize", &id, "summarizing");
     s.start_job(job.clone())?;
-    spawn_job(&s, &job.id, move |st, id| st.run_summarize(id, &tr, &dir, &[]));
+    spawn_job(&s, &job.id, move |st, id| st.run_summarize(id, &tr, &dir, &[], cfg, &notes));
     Ok(Json(job))
 }
 
@@ -3675,6 +3697,26 @@ mod tests {
             Ok(v) => panic!("expected an error, got {v:?}"),
             Err(ApiError(code, _)) => code,
         }
+    }
+
+    #[tokio::test]
+    async fn only_explicit_generation_can_use_the_confirmed_notes_and_provider() {
+        let (s, root, _) = test_state("notes_consent");
+        let dir = meeting(&root, "2026-10-03_1020_test", &[]);
+        let notes = notes::save(&dir, vec![Note { ms: 150, text: "私有笔记".into(), kind: None }]).unwrap();
+        let cfg = s.config();
+        let consent = || Some(Json(IncludeNotes {
+            notes_revision: notes::revision(&notes), model: cfg.llm.model.clone(),
+            base_url: cfg.llm.base_url.clone(), obsidian_auto: cfg.obsidian.auto,
+        }));
+        assert!(selected_notes(&dir, &cfg, None).unwrap().is_empty());
+        assert_eq!(selected_notes(&dir, &cfg, consent()).unwrap(), notes);
+        let mut other = s.config();
+        other.llm.base_url.push_str("/changed");
+        assert_eq!(status(selected_notes(&dir, &other, consent())), StatusCode::CONFLICT);
+        notes::save(&dir, vec![]).unwrap();
+        assert_eq!(status(selected_notes(&dir, &cfg, consent())), StatusCode::CONFLICT);
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
     #[tokio::test]
