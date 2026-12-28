@@ -1054,6 +1054,17 @@ export const playerHTML = () => `
     <span></span>
   </div>`;
 
+let playRequest = 0;
+function playRecording(audio: HTMLAudioElement): void {
+  const request = ++playRequest;
+  void audio.play().catch(error => {
+    // 点时间戳后立即暂停，WebKit 会拒绝尚未开始的 play()。只提示当前播放的真实错误。
+    if (audioEl !== audio || request !== playRequest) return;
+    if (audio.paused && error?.name === "AbortError") return;
+    toast(errorMessage(error), true);
+  });
+}
+
 export function bindPlayer(id: string, source?: string): void {
   stopAudio();
   const audio = new Audio(source ?? url(meetingPath(id, "/audio")));
@@ -1079,7 +1090,7 @@ export function bindPlayer(id: string, source?: string): void {
   audio.onloadedmetadata = draw;
   audio.onplay = draw;
   audio.onpause = draw;
-  $("#pPlay").onclick = () => { if (audio.paused) void audio.play().catch(error => toast(errorMessage(error), true)); else audio.pause(); };
+  $("#pPlay").onclick = () => { if (audio.paused) playRecording(audio); else audio.pause(); };
   audio.onerror = () => { if (audioEl === audio) toast(t("录音暂时无法播放，请稍后重试", "Recording unavailable. Please try again."), true); };
   const speed = $("#pSpeed");
   speed.onclick = () => {
@@ -1100,7 +1111,7 @@ export function seek(ms: number): void {
   const jump = () => {
     if (audioEl !== audio) return;
     audio.currentTime = Math.max(0, Math.min(ms / 1000, Number.isFinite(audio.duration) ? audio.duration : ms / 1000));
-    void audio.play().catch(error => toast(errorMessage(error), true));
+    playRecording(audio);
   };
   if (audio.readyState >= 1) jump();
   else { audio.addEventListener("loadedmetadata", jump, { once: true }); audio.load(); }
@@ -1125,7 +1136,7 @@ export function setupPlayerKeys(): void {
     const focused = document.activeElement as HTMLElement | null;
     if (e.code !== "Space" || e.repeat || !audioEl || focused?.closest("input, textarea, select, button, a, summary, [contenteditable=true], [role=tab]") || $maybe("#modal:not([hidden])")) return;
     e.preventDefault();
-    if (audioEl.paused) void audioEl.play().catch(error => toast(errorMessage(error), true));
+    if (audioEl.paused) playRecording(audioEl);
     else audioEl.pause();
   });
 }
