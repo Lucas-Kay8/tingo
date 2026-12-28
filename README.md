@@ -73,6 +73,8 @@ While recording, Tingo sends what was just said to your LLM every two minutes an
 
 **Desktop builds from `main`.** Open **Quick note** while recording and press Enter to save a line. Optionally tag it **Task**, **Decision** or **Question**. The timestamp marks when you started typing. Open **My notes** after the meeting to edit a line or click its time to replay the recording.
 
+<p align="center"><img src="docs/screenshots/en/quick-notes.png" width="820" alt="Timestamped tasks, decisions and questions entered during recording"></p>
+
 Tingo saves up to 300 notes per meeting, each up to 500 characters, in `notes.json` beside the recording. If saving fails, reopen the meeting and retry before quitting. Continuing a recording normally adjusts the timestamps automatically. If the last edit cannot be saved on Stop, Tingo keeps the new part separate so you can retry and merge the parts later.
 
 ### Never wait: start the next meeting right away
