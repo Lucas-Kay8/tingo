@@ -388,4 +388,30 @@ mod tests {
         let labels = merge([vec![0; 36], vec![1; 18]].concat(), &emb);
         assert!(labels.iter().all(|&l| l == 0));
     }
+
+    #[test]
+    fn merging_short_groups_rechecks_the_next_pair() {
+        // 两小组合成稳定的一组后，第三组不能再沿用小组的宽松门槛。
+        let emb = [vec![vec![1.0, 0.0]; 20], vec![vec![0.65, 0.76]; 40]].concat();
+        let labels = merge([vec![0; 10], vec![1; 10], vec![2; 40]].concat(), &emb);
+        assert_eq!(labels, [vec![0; 20], vec![1; 40]].concat());
+    }
+
+    #[test]
+    fn threshold_uses_distinct_pairs_and_preserves_size_bounds() {
+        // 14 个窗中有 42 对方向相同，49 对余弦为 0.4。不能把自身相似度算进去。
+        let unit = [vec![vec![1.0, 0.0]; 7], vec![vec![0.4, 0.84_f32.sqrt()]; 7]].concat();
+        let members: Vec<_> = (0..14).collect();
+        let expected = (42.0 + 49.0 * 0.4) / 91.0;
+        assert!((merge_threshold(&members, &unit) - expected).abs() < 1e-5);
+
+        let aligned = vec![vec![1.0, 0.0]; 14];
+        assert_eq!(merge_threshold(&members[..13], &aligned), MERGE_THR_FEW);
+        assert_eq!(merge_threshold(&members, &aligned), MERGE_THR);
+
+        let spread = [vec![vec![1.0, 0.0]; 20], vec![vec![0.0, 1.0]; 20]].concat();
+        let members: Vec<_> = (0..40).collect();
+        assert_eq!(merge_threshold(&members[..39], &spread), MERGE_THR_FEW);
+        assert_eq!(merge_threshold(&members, &spread), MERGE_THR);
+    }
 }
