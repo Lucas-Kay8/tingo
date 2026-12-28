@@ -38,11 +38,15 @@ fn normalize(mut notes: Vec<Note>) -> Result<Vec<Note>, String> {
 }
 
 pub(crate) fn load(dir: &Path) -> Result<Vec<Note>, String> {
-    let bytes = match fs::read(dir.join(FILE)) {
-        Ok(bytes) => bytes,
+    // 会议目录可以导入或从别处复制，笔记只读本场的普通文件。
+    let path = dir.join(FILE);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => (),
+        Ok(_) => return Err(tr("笔记必须是普通文件", "Notes must be a regular file").into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(e) => return Err(e.to_string()),
-    };
+    }
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
     let notes = serde_json::from_slice(&bytes).map_err(|_| {
         tr(
             "笔记文件损坏，已保留原文件",
@@ -108,6 +112,18 @@ mod tests {
         save(&dir, vec![]).unwrap();
         assert!(!dir.join(FILE).exists());
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn refuses_links_to_another_meetings_notes() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let dir = root.join("other");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(root.join(FILE), "[]").unwrap();
+        std::os::unix::fs::symlink(root.join(FILE), dir.join(FILE)).unwrap();
+        assert!(load(&dir).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

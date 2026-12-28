@@ -1824,8 +1824,16 @@ fn note_snapshot(notes: &[Note]) -> Json<Value> {
     Json(json!({ "notes": notes, "revision": notes::revision(notes) }))
 }
 
+fn note_folder(s: &Shared, id: &str) -> ApiResult<PathBuf> {
+    let dir = s.folder(id)?;
+    if !meetings::is_meeting_folder(id) || dir.file_name().is_none_or(|name| name != id) {
+        return Err(not_found());
+    }
+    Ok(dir)
+}
+
 async fn get_notes(State(s): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
-    let dir = s.folder(&id)?;
+    let dir = note_folder(&s, &id)?;
     Ok(note_snapshot(&notes::load(&dir).map_err(server_error)?))
 }
 
@@ -1845,10 +1853,7 @@ async fn put_notes(State(s): State<Shared>, UrlPath(id): UrlPath<String>, Json(r
         (None, None) => (),
         _ => return Err(ApiError(StatusCode::CONFLICT, busy_msg().into())),
     }
-    let dir = s.folder(&id)?;
-    if !meetings::is_meeting_folder(&id) || dir.file_name().is_none_or(|name| name != id.as_str()) {
-        return Err(not_found());
-    }
+    let dir = note_folder(&s, &id)?;
     let current = notes::load(&dir).map_err(server_error)?;
     if current == r.notes { return Ok(note_snapshot(&current)); } // 写入成功、响应丢失后的重试
     if notes::revision(&current) != r.revision {
@@ -1909,8 +1914,9 @@ async fn post_summarize(
     let dir = s.folder(&id)?;
     let cfg = s.config();
     let notes = selected_notes(&dir, &cfg, consent)?;
-    let tr = Transcript::load(&dir.join(TRANSCRIPT_JSON))
-        .map_err(|_| bad(tr("还没有转写，不能生成纪要", "No transcript yet, so minutes can't be generated")))?;
+    let tr = Transcript::load(&dir.join(TRANSCRIPT_JSON)).ok()
+        .filter(|doc| notes.is_empty() || doc.sentences.iter().any(|s| !s.text.trim().is_empty()))
+        .ok_or_else(|| bad(tr("还没有转写，不能生成纪要", "No transcript yet, so minutes can't be generated")))?;
     let job = Job::new("summarize", &id, "summarizing");
     s.start_job(job.clone())?;
     spawn_job(&s, &job.id, move |st, id| st.run_summarize(id, &tr, &dir, &[], cfg, &notes));
@@ -3714,8 +3720,35 @@ mod tests {
         let mut other = s.config();
         other.llm.base_url.push_str("/changed");
         assert_eq!(status(selected_notes(&dir, &other, consent())), StatusCode::CONFLICT);
+        let mut other = s.config();
+        other.obsidian.auto = !other.obsidian.auto;
+        assert_eq!(status(selected_notes(&dir, &other, consent())), StatusCode::CONFLICT);
+        let mut other = s.config();
+        other.llm.model.push_str("-other");
+        assert_eq!(status(selected_notes(&dir, &other, consent())), StatusCode::CONFLICT);
         notes::save(&dir, vec![]).unwrap();
         assert_eq!(status(selected_notes(&dir, &cfg, consent())), StatusCode::CONFLICT);
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn notes_require_a_meeting_and_summarizing_still_requires_a_transcript() {
+        let (s, root, _) = test_state("notes_transcript");
+        let id = "2026-10-03_1020_Café 复盘";
+        let dir = meeting(&root, id, &[]);
+        let notes = notes::save(&dir, vec![Note { ms: 15, text: "个人笔记".into(), kind: None }]).unwrap();
+        assert_eq!(get_notes(State(s.clone()), UrlPath(id.into())).await.unwrap().0["notes"][0]["ms"], 15);
+        let cfg = s.config();
+        let consent = Some(Json(IncludeNotes {
+            notes_revision: notes::revision(&notes), model: cfg.llm.model,
+            base_url: cfg.llm.base_url, obsidian_auto: cfg.obsidian.auto,
+        }));
+        assert_eq!(status(post_summarize(State(s.clone()), UrlPath(id.into()), consent).await), StatusCode::BAD_REQUEST);
+        std::fs::remove_file(dir.join(TRANSCRIPT_JSON)).unwrap();
+        assert_eq!(status(post_summarize(State(s.clone()), UrlPath(id.into()), None).await), StatusCode::BAD_REQUEST);
+        assert!(s.jobs.lock().unwrap().is_empty());
+        let _ = meeting(&root, "other", &[]);
+        assert_eq!(status(get_notes(State(s), UrlPath("other".into())).await), StatusCode::NOT_FOUND);
         let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
