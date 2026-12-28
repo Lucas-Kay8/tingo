@@ -20,6 +20,11 @@
 </p>
 
 <p align="center">
+  <b><a href="https://apps.apple.com/app/id6831226378">Try Tingo for iPhone and iPad on the App Store</a></b> · <a href="https://tancheng33.github.io/tingo/ios/en/">iOS guide</a><br>
+  <sub>iOS 18+ · Optional subscription · Availability varies by region</sub>
+</p>
+
+<p align="center">
   <a href="https://tancheng33.github.io/tingo/assets/tingo.mp4">
     <img src="docs/assets/tingo-film.jpg" width="880" alt="One proposal, two voices, three drafts. Watch the Tingo film."><br>
     <b>▶ Watch the 20-second Tingo film (Chinese)</b>

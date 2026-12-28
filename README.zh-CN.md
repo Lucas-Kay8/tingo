@@ -18,6 +18,11 @@
 </p>
 
 <p align="center">
+  <b><a href="https://apps.apple.com/app/id6831226378">欢迎体验听过 iOS 版（App Store）</a></b> · <a href="https://tancheng33.github.io/tingo/ios/">iPhone 和 iPad 使用指南</a><br>
+  <sub>iOS 18 起 · 含可选订阅 · 上架情况以所在地区的 App Store 为准</sub>
+</p>
+
+<p align="center">
   <a href="https://tancheng33.github.io/tingo/assets/tingo.mp4">
     <img src="docs/assets/tingo-film.jpg" width="880" alt="一个提议，两种声音，三版方案。点击播放 Tingo 宣传片。"><br>
     <b>▶ 播放 20 秒宣传片《开过的会，都听过。》</b>
