@@ -26,6 +26,7 @@ use crate::corrections::{Document, Replacement};
 use crate::voices::Library;
 use crate::chunked::{transcribe_segments, wav_path, LiveTranscriber};
 use crate::config::{self, Config};
+use crate::notes::{self, Note};
 use crate::i18n::{self, tr, Lang};
 use crate::meetings::{self, AUDIO, MINUTES, TRANSCRIPT_JSON};
 use crate::{fishbone, live_minutes, obsidian};
@@ -855,6 +856,7 @@ async fn env(State(s): State<Shared>) -> Json<Value> {
         "root": s.root(),
         "ffmpeg": true, // 桌面版不需要 ffmpeg
         "voice_memory": true,
+        "quick_notes": true,
         "merge": true,  // 能合并会议、接着录；界面按这个决定显不显示入口（Python 版后端没有）
         "system_audio": system_audio_supported(&s.opt.recorder_bin),
         "model_cached": paths.ready_for(active),
@@ -1816,6 +1818,43 @@ async fn remember_voice(
         }
         Ok(())
     })
+}
+
+fn note_snapshot(notes: &[Note]) -> Json<Value> {
+    Json(json!({ "notes": notes, "revision": notes::revision(notes) }))
+}
+
+async fn get_notes(State(s): State<Shared>, UrlPath(id): UrlPath<String>) -> ApiResult<Json<Value>> {
+    let dir = s.folder(&id)?;
+    Ok(note_snapshot(&notes::load(&dir).map_err(server_error)?))
+}
+
+#[derive(Deserialize)]
+struct NotesReq {
+    job: Option<String>,
+    revision: String,
+    notes: Vec<Note>,
+}
+
+async fn put_notes(State(s): State<Shared>, UrlPath(id): UrlPath<String>, Json(r): Json<NotesReq>) -> ApiResult<Json<Value>> {
+    // 和 start_job 串行。只允许此录音任务写本段，或会后空闲时修改，防止迟到的请求写进续录。
+    let jobs = s.jobs.lock().unwrap();
+    let active = jobs.iter().find(|j| j.busy() && j.kind != "models" && (j.meeting == id || j.merging.contains(&id)));
+    match (active, r.job) {
+        (Some(j), Some(job)) if j.state == "recording" && j.meeting == id && j.id == job => (),
+        (None, None) => (),
+        _ => return Err(ApiError(StatusCode::CONFLICT, busy_msg().into())),
+    }
+    let dir = s.folder(&id)?;
+    if !meetings::is_meeting_folder(&id) || dir.file_name().is_none_or(|name| name != id.as_str()) {
+        return Err(not_found());
+    }
+    let current = notes::load(&dir).map_err(server_error)?;
+    if current == r.notes { return Ok(note_snapshot(&current)); } // 写入成功、响应丢失后的重试
+    if notes::revision(&current) != r.revision {
+        return Err(ApiError(StatusCode::CONFLICT, tr("笔记已在别处改动，请先复制未保存的内容，再重新打开", "Notes changed elsewhere. Copy your unsaved text before reopening.").into()));
+    }
+    Ok(note_snapshot(&notes::save(&dir, r.notes).map_err(bad)?))
 }
 
 #[derive(Deserialize)]
@@ -3121,6 +3160,7 @@ pub fn router(state: Shared) -> Router {
         .route("/api/meetings/{id}/speakers", put(put_speakers))
         .route("/api/meetings/{id}/speakers/assign", put(assign_speaker))
         .route("/api/meetings/{id}/minutes", put(put_minutes))
+        .route("/api/meetings/{id}/notes", get(get_notes).put(put_notes))
         .route("/api/meetings/{id}/minutes/history", get(get_minutes_history))
         .route("/api/meetings/{id}/minutes/history/{version}", delete(delete_minutes_history))
         // iOS 0.4.2 的旧路径
@@ -3635,6 +3675,38 @@ mod tests {
             Ok(v) => panic!("expected an error, got {v:?}"),
             Err(ApiError(code, _)) => code,
         }
+    }
+
+    #[tokio::test]
+    async fn personal_notes_guard_job_revision_and_damaged_files() {
+        let (s, root, _) = test_state("personal_notes");
+        let id = "2026-10-01_0900_notes";
+        let dir = meeting(&root, id, &[]);
+        let job = Job::new("record", id, "recording");
+        s.start_job(job.clone()).unwrap();
+        let read = || get_notes(State(s.clone()), UrlPath(id.into()));
+        let empty = read().await.unwrap().0["revision"].as_str().unwrap().to_owned();
+        let save = |job: Option<&Job>, rev: &str, text: &str| {
+            let n = Note { ms: 130, text: text.to_string(), kind: Some("todo".into()) };
+            put_notes(State(s.clone()), UrlPath(id.into()), Json(NotesReq {
+                job: job.map(|j| j.id.clone()), revision: rev.into(), notes: vec![n],
+            }))
+        };
+        assert_eq!(status(save(None, &empty, "x").await), StatusCode::CONFLICT);
+        let other = Job::new("record", id, "recording");
+        assert_eq!(status(save(Some(&other), &empty, "y").await), StatusCode::CONFLICT);
+        let saved = save(Some(&job), &empty, "约时间").await.unwrap().0;
+        assert_eq!(save(Some(&job), &empty, "约时间").await.unwrap().0, saved);
+        assert_eq!(status(save(Some(&job), &empty, "旧窗口").await), StatusCode::CONFLICT);
+        assert_eq!(read().await.unwrap().0, saved);
+        s.jobs.lock().unwrap().clear();
+        let rev = saved["revision"].as_str().unwrap();
+        assert_eq!(status(save(Some(&job), rev, "迟到的保存").await), StatusCode::CONFLICT);
+        assert_eq!(save(None, rev, "已约").await.unwrap().0["notes"][0]["text"], "已约");
+        std::fs::write(dir.join("notes.json"), "{").unwrap();
+        assert_eq!(status(save(None, &empty, "丢失").await), StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(std::fs::read_to_string(dir.join("notes.json")).unwrap(), "{");
+        let _ = std::fs::remove_dir_all(root.parent().unwrap());
     }
 
     #[tokio::test]
