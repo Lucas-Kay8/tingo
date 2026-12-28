@@ -99,6 +99,8 @@ const backLink = () => `<a class="back" href="#/meetings">${ICON.back}${t("会�
 
 /** `at`：从搜索结果点进来时要跳到的时间点（毫秒），打开转写并定位到那一句 */
 export async function renderDetail(id: string, keepTab = false, at?: number): Promise<void> {
+  // 纪要生成后会原地刷新详情，先释放旧播放器，再撤下它的进度条。
+  stopAudio();
   leaveNotes();
   if (!keepTab) detailTab = at === undefined ? "minutes" : "transcript";
   main().innerHTML = `<div class="page">${backLink()}</div>`;
@@ -661,6 +663,9 @@ async function prepareNotes(id: string): Promise<boolean> {
 
 async function continueWithNotes(d: { id: string; title: string }): Promise<void> {
   if (!await prepareNotes(d.id)) return;
+  // 在打开麦克风之前停下回听，包括还在等音频元数据的跳转。启动失败时保留播放位置。
+  ++playRequest;
+  audioEl?.pause();
   await continueMeeting({ id: d.id, title: d.title });
   if (isCurrentMeeting(d.id)) notePad?.release();
 }
@@ -1070,14 +1075,14 @@ export function bindPlayer(id: string, source?: string): void {
   const audio = new Audio(source ?? url(meetingPath(id, "/audio")));
   audioEl = audio;
   audio.preload = "metadata";
+  const track = $<HTMLInputElement>("#pTrack");
   const speeds = [1, 1.25, 1.5, 2];
   let si = 0;
   const draw = () => {
-    if (audioEl !== audio) return;
+    if (audioEl !== audio || !track.isConnected) return;
     const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
     const position = audio.currentTime;
     const pct = dur ? (position / dur) * 100 : 0;
-    const track = $<HTMLInputElement>("#pTrack");
     track.disabled = !dur; track.max = String(dur); track.value = String(position);
     track.style.setProperty("--played", `${pct}%`);
     track.setAttribute("aria-valuetext", fmt(position * 1000));
@@ -1099,7 +1104,7 @@ export function bindPlayer(id: string, source?: string): void {
     speed.textContent = speeds[si] + "×";
     speed.setAttribute("aria-label", t(`播放速度 ${speeds[si]} 倍`, `Playback speed ${speeds[si]} times`));
   };
-  $<HTMLInputElement>("#pTrack").oninput = (event) => {
+  track.oninput = (event) => {
     audio.currentTime = Number((event.currentTarget as HTMLInputElement).value);
   };
   draw();
@@ -1108,8 +1113,9 @@ export function bindPlayer(id: string, source?: string): void {
 export function seek(ms: number): void {
   if (!audioEl) return toast(t("这场会议没有录音文件", "This meeting has no recording"), true);
   const audio = audioEl;
+  const request = ++playRequest;
   const jump = () => {
-    if (audioEl !== audio) return;
+    if (audioEl !== audio || request !== playRequest) return;
     audio.currentTime = Math.max(0, Math.min(ms / 1000, Number.isFinite(audio.duration) ? audio.duration : ms / 1000));
     playRecording(audio);
   };
