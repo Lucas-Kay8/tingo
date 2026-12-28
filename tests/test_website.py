@@ -93,7 +93,11 @@ def test_installers_have_a_release_fallback(home, guide):
 def test_homepage_has_static_preview_and_direct_links(home, lang, mobile):
     page = Page(DOCS / home)
     assert mobile in page.links
-    assert (DOCS / mobile / "index.html").is_file()
+    store = "https://apps.apple.com/app/id6831226378"
+    readme = DOCS.parent / ("README.zh-CN.md" if lang == "zh" else "README.md")
+    assert store in page.links
+    assert store in Page(DOCS / mobile / "index.html").links
+    assert store in Page(readme).links
     demo = f"screenshots/{lang}/demo.gif"
     assert demo in page.links and (DOCS / demo).is_file()
     screenshots = [a for a in page.images if a["src"].startswith("screenshots/")]
