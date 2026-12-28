@@ -2379,7 +2379,7 @@ fn spawn_watcher(s: &Shared, id: String, dir: PathBuf, sources: Vec<String>) {
                 }
             };
             if let Some((notice, keep)) = stop {
-                if let Err(ApiError(_, e)) = stop_recording(&s, Some(&id), Some(notice), keep) {
+                if let Err(ApiError(_, e)) = stop_recording(&s, Some(&id), Some(notice), keep, false) {
                     eprintln!("自动结束录音失败：{e}");
                 }
                 return;
@@ -2543,13 +2543,20 @@ async fn record_mark(State(s): State<Shared>, Json(r): Json<MarkReq>) -> ApiResu
     Ok(Json(json!({"marks": live.marks})))
 }
 
-async fn record_stop(State(s): State<Shared>) -> ApiResult<Json<Job>> {
-    stop_recording(&s, None, None, None).map(Json)
+#[derive(Deserialize)]
+struct StopQuery {
+    job: Option<String>,
+    #[serde(default)]
+    notes_unsaved: bool,
+}
+
+async fn record_stop(State(s): State<Shared>, Query(q): Query<StopQuery>) -> ApiResult<Json<Job>> {
+    stop_recording(&s, q.job.as_deref(), None, None, q.notes_unsaved).map(Json)
 }
 
 /// 结束录音：界面点「结束录音」和自动结束都走这里。`only` 有值时只结束这个任务的录音；
 /// `notice` 是给任务的提示；`keep_s` 有值时先把原始音轨截到前这么多秒（没人说话自动结束时去掉末尾的静音）。
-fn stop_recording(s: &Shared, only: Option<&str>, notice: Option<String>, keep_s: Option<f64>) -> ApiResult<Job> {
+fn stop_recording(s: &Shared, only: Option<&str>, notice: Option<String>, keep_s: Option<f64>, notes_unsaved: bool) -> ApiResult<Job> {
     let nothing = || bad(tr("没有正在进行的录音", "Nothing is being recorded"));
     let mut live = {
         let mut rec = s.recording.lock().unwrap();
@@ -2562,9 +2569,17 @@ fn stop_recording(s: &Shared, only: Option<&str>, notice: Option<String>, keep_s
     let Some(job) = job else {
         return Err(nothing());
     };
+    // 续录的最后一行没写成功时，先保留独立会议。这样仍可按本段的 ID 重试保存，再手动合并。
+    let separate = notes_unsaved && live.continue_of.take().is_some();
     // 录音停下后转到后台：转写、生成纪要的同时就可以开下一场
     s.update(&job.id, |j| {
         j.state = "saving".into();
+        if separate {
+            j.merging.clear();
+            j.prior_ms = None;
+            j.notice = tr("有笔记尚未保存，本段已单独保留。打开本段重试保存后，可在会议列表合并。",
+                "This part was kept separate because notes are unsaved. Open it to retry, then merge from Meetings.").into();
+        }
         if let Some(n) = notice {
             j.notice = n;
         }
@@ -2637,6 +2652,10 @@ fn stop_recording(s: &Shared, only: Option<&str>, notice: Option<String>, keep_s
         }
     });
     let mut out = job;
+    if separate {
+        out.merging.clear();
+        out.prior_ms = None;
+    }
     out.state = "saving".into();
     Ok(out)
 }
