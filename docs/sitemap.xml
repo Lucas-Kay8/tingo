@@ -75,6 +75,12 @@
     <xhtml:link rel="alternate" hreflang="x-default" href="https://tancheng33.github.io/tingo/guides/meeting-tools.en.html"/>
   </url>
   <url>
+    <loc>https://tancheng33.github.io/tingo/guides/mac-meeting-notes.html</loc>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://tancheng33.github.io/tingo/guides/mac-meeting-notes.html"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://tancheng33.github.io/tingo/guides/mac-meeting-notes.en.html"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://tancheng33.github.io/tingo/guides/mac-meeting-notes.en.html"/>
+  </url>
+  <url>
     <loc>https://tancheng33.github.io/tingo/guides/record-online-meetings.html</loc>
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://tancheng33.github.io/tingo/guides/record-online-meetings.html"/>
     <xhtml:link rel="alternate" hreflang="en" href="https://tancheng33.github.io/tingo/guides/record-online-meetings.en.html"/>
@@ -115,6 +121,12 @@
     <xhtml:link rel="alternate" hreflang="zh-CN" href="https://tancheng33.github.io/tingo/guides/meeting-tools.html"/>
     <xhtml:link rel="alternate" hreflang="en" href="https://tancheng33.github.io/tingo/guides/meeting-tools.en.html"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://tancheng33.github.io/tingo/guides/meeting-tools.en.html"/>
+  </url>
+  <url>
+    <loc>https://tancheng33.github.io/tingo/guides/mac-meeting-notes.en.html</loc>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://tancheng33.github.io/tingo/guides/mac-meeting-notes.html"/>
+    <xhtml:link rel="alternate" hreflang="en" href="https://tancheng33.github.io/tingo/guides/mac-meeting-notes.en.html"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://tancheng33.github.io/tingo/guides/mac-meeting-notes.en.html"/>
   </url>
   <url>
     <loc>https://tancheng33.github.io/tingo/guides/record-online-meetings.en.html</loc>
