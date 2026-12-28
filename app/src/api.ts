@@ -29,6 +29,7 @@ export interface Env {
   /** 后端能合并会议、接着录（Rust 后端；Python 版没有，界面不显示入口） */
   merge?: boolean;
   voice_memory?: boolean;
+  quick_notes?: boolean;
 }
 
 export interface MeetingSummary {
@@ -225,6 +226,10 @@ interface ApiOptions extends RequestInit {
   json?: unknown;
 }
 
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
 export async function api<T = Record<string, unknown>>(path: string, opts: ApiOptions = {}): Promise<T> {
   const { json, ...init } = opts;
   const headers: Record<string, string> = { "X-Tingo-Lang": lang() }; // 后端按这个语言回提示
@@ -236,7 +241,7 @@ export async function api<T = Record<string, unknown>>(path: string, opts: ApiOp
   init.headers = headers;
   const res = await send(path, init);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(typeof data.detail === "string" ? data.detail : t(`请求失败（${res.status}）`, `Request failed (${res.status})`));
+  if (!res.ok) throw new ApiError(res.status, typeof data.detail === "string" ? data.detail : t(`请求失败（${res.status}）`, `Request failed (${res.status})`));
   return data as T;
 }
 

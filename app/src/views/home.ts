@@ -12,7 +12,7 @@ import { bindModelFolder, modelFolder } from "../model-folder";
 import { bindSourcePicker, downloadInit, sourcePicker, sourceSizeMb } from "../source";
 import { dismissJob, renderTasks } from "../tasks";
 import { animatePanel, haptic } from "../motion";
-import { isRecordingPage, leaveRecording, renderRecording, updateRecording } from "./recording";
+import { isRecordingPage, leaveRecording, recordingPad, renderRecording, updateRecording } from "./recording";
 
 type Phase = "idle" | "recording" | "downloading" | "error";
 
@@ -58,7 +58,7 @@ export function renderHome(): void {
 export function updateHome(job: Job, prev: Job, forceRender = false): void {
   const phase = phaseOf(job);
   if (phase === "recording") {
-    if (!isRecordingPage()) {
+    if (!isRecordingPage() || prev.id !== job.id) {
       renderRecording(job);
       bindStop();
     }
@@ -288,14 +288,23 @@ async function stopRecording(): Promise<void> {
   btn.setAttribute("aria-busy", "true");
   btn.textContent = t("正在保存…", "Saving…");
   btn.setAttribute("aria-label", btn.textContent);
+  const pad = recordingPad();
+  const job = pad && S.job.id;
   try {
-    await api("/api/record/stop", { method: "POST" });
+    // 写完用户最后一行再结束录音。磁盘错误不能妨碍停止麦克风。
+    const saved = !pad || await pad.finish();
+    const query = job ? `?job=${encodeURIComponent(job)}${saved ? "" : "&notes_unsaved=true"}` : "";
+    await api("/api/record/stop" + query, { method: "POST" });
     haptic("success");
-    toast(t("录音已保存，转写和纪要在后台进行，可以开始下一场", "Saved. Transcription and minutes continue in the background — you can start the next meeting"));
-    S.job = { state: "idle" };
-    updateHome(S.job, INIT, true);
+    if (saved) toast(t("录音已保存，转写和纪要在后台进行，可以开始下一场", "Saved. Transcription and minutes continue in the background — you can start the next meeting"));
+    else toast(t("已停止录音。还有笔记未确认保存，请在退出前打开这段录音检查。", "Recording stopped. Reopen this recording and check unsaved notes before quitting."), true);
+    if (btn.isConnected) {
+      S.job = { state: "idle" };
+      updateHome(S.job, INIT, true);
+    }
     poll();
   } catch (e) {
+    pad?.release();
     toast(errorMessage(e), true);
     btn.disabled = false;
     btn.removeAttribute("aria-busy");

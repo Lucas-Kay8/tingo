@@ -69,6 +69,14 @@ Export the fishbone to [Excalidraw](https://excalidraw.com) with one click to ke
 
 While recording, Tingo sends what was just said to your LLM every two minutes and keeps a running draft of the minutes under **Live minutes** on the recording page: summary, topics, decisions, action items and risks. Click a timestamp to jump to that line of the live transcript. Earlier topics settle so updates stay fast even in long meetings; when you stop, the full minutes are written from the whole transcript as usual. Turn it off in Settings › LLM.
 
+### Quick notes during recording
+
+**Desktop builds from `main`.** Open **Quick note** while recording and press Enter to save a line. Optionally tag it **Task**, **Decision** or **Question**. The timestamp marks when you started typing. Open **My notes** after the meeting to edit a line or click its time to replay the recording.
+
+<p align="center"><img src="docs/screenshots/en/quick-notes.png" width="820" alt="Timestamped tasks, decisions and questions entered during recording"></p>
+
+Tingo saves up to 300 notes per meeting, each up to 500 characters, in `notes.json` beside the recording. If saving fails, reopen the meeting and retry before quitting. Continuing a recording normally adjusts the timestamps automatically. If the last edit cannot be saved on Stop, Tingo keeps the new part separate so you can retry and merge the parts later.
+
 ### Never wait: start the next meeting right away
 
 After you stop recording, transcription and minutes run in the background and the home page is ready for the next meeting. The sidebar shows where each task is; open a meeting to watch the LLM write the minutes section by section. Minutes skip the model's deep thinking by default, so an hour-long meeting takes well under a minute; turn **Deep thinking** on in Settings › LLM for more careful owners and due dates.
@@ -211,6 +219,7 @@ The config file is `~/.config/tingo/config.toml`; the environment variables `TIN
 
 - Tingo stores recordings and transcripts locally. Speech models run on your computer.
 - When generating minutes, Tingo sends the **transcript text** to the LLM you configured. With a local Ollama model, that step also runs on your computer.
+- Quick notes stay out of live and automatic minutes. **Generate minutes with notes** asks for confirmation each time before sending the notes and transcript to the selected model. The resulting minutes may quote your notes, including when exported or saved to Obsidian. The original notes stay separate.
 - You can send minutes to a group chat manually or configure Tingo to save them to an Obsidian vault automatically.
 - The app's built-in server listens on 127.0.0.1 only. No analytics, no telemetry.
 
