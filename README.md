@@ -241,6 +241,7 @@ A few details:
 Check numbers, owners and deadlines against the same recording, then choose by platform and sharing needs.
 
 - [Local meeting notes on Windows and Mac compared](https://tancheng33.github.io/tingo/guides/meeting-tools.en.html)
+- [Check call recording and offline meeting notes on your Mac](https://tancheng33.github.io/tingo/guides/mac-meeting-notes.en.html)
 - [How to record both sides of a Zoom or Tencent Meeting call](https://tancheng33.github.io/tingo/guides/record-online-meetings.en.html)
 - [How to tell speakers apart and fix a meeting transcript](https://tancheng33.github.io/tingo/guides/speaker-diarization.en.html)
 - [Turn a customer interview into notes you can verify](https://tancheng33.github.io/tingo/guides/interview-notes.en.html)

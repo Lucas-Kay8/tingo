@@ -5,7 +5,7 @@ import runpy
 from html.parser import HTMLParser
 from pathlib import Path
 from struct import unpack
-from urllib.parse import urljoin
+from urllib.parse import urldefrag, urljoin
 from xml.etree import ElementTree
 
 import pytest
@@ -22,6 +22,7 @@ class Page(HTMLParser):
         self.canonical = []
         self.alternates = {}
         self.links = set()
+        self.ids = set()
         self.installers = []
         self.scripts = set()
         self.images = []
@@ -30,6 +31,8 @@ class Page(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        if "id" in a:
+            self.ids.add(a["id"])
         if tag == "meta" and "content" in a:
             self.meta[a.get("property") or a.get("name")] = a["content"]
         if tag == "link" and a.get("rel") == "canonical":
@@ -107,6 +110,27 @@ def test_homepage_has_static_preview_and_direct_links(home, lang, mobile):
         assert not image["src"].endswith(".gif")
         assert (DOCS / image["src"]).is_file()
         assert image.get("alt") and int(image["width"]) > 0 and int(image["height"]) > 0
+
+
+@pytest.mark.parametrize("lang,ext", [("zh", ".html"), ("en", ".en.html")])
+def test_mac_guide_has_static_answers_and_localized_links(lang, ext):
+    guide = "guides/mac-meeting-notes" + ext
+    path = DOCS / guide
+    page = Page(path)
+    home = "index.html" if lang == "zh" else "en.html"
+    assert guide in Page(DOCS / home).links
+    assert {"call", "room", "file", "import", "local", "transcript", "other"} <= page.ids
+    assert "mac.js" in page.scripts and (path.parent / "mac.js").is_file()
+    for name in ("install", "free-meeting-notes", "record-online-meetings", "offline-transcription"):
+        source = Page(path.parent / (name + ext))
+        assert any(urldefrag(href).url == path.name for href in source.links)
+    for link in page.links:
+        url, fragment = urldefrag(urljoin(BASE + guide, link))
+        if url.startswith(BASE + "guides/"):
+            target = DOCS / url.removeprefix(BASE)
+            assert target.is_file(), link
+            assert (".en.html" in target.name) == (lang == "en") or url in page.alternates.values()
+            assert not fragment or fragment in Page(target).ids, link
 
 
 class BenchmarkRows(HTMLParser):
