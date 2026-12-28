@@ -1,5 +1,7 @@
 """Offline checks for the static download pages published from docs/."""
 
+import csv
+import runpy
 from html.parser import HTMLParser
 from pathlib import Path
 from struct import unpack
@@ -101,3 +103,68 @@ def test_homepage_has_static_preview_and_direct_links(home, lang, mobile):
         assert not image["src"].endswith(".gif")
         assert (DOCS / image["src"]).is_file()
         assert image.get("alt") and int(image["width"]) > 0 and int(image["height"]) > 0
+
+
+class BenchmarkRows(HTMLParser):
+    """Collect visible cells by transcript link, independent of language and row order."""
+
+    def __init__(self):
+        super().__init__()
+        self.results = {}
+        self.cells = None
+
+    def handle_starttag(self, tag, attrs):
+        href = dict(attrs).get("href", "")
+        if tag == "a" and href.endswith(".json") and "download" in dict(attrs):
+            assert href not in self.results
+            self.cells = self.results[href] = []
+        if tag == "td" and self.cells is not None:
+            self.cells.append("")
+
+    def handle_data(self, data):
+        if self.cells:
+            self.cells[-1] += data.strip()
+
+    def handle_endtag(self, tag):
+        if tag == "tr":
+            self.cells = None
+
+
+def test_comparison_reproduces_transcript_results():
+    results = DOCS / "benchmarks/2026-12-28"
+    scoring = runpy.run_path(str(results / "score.py"))
+    normalize = scoring["normalize_numbers"]
+    assert normalize([{"text": "１２%、8.5%、40 秒"}]) == "百分之十二百分之八点五四十秒"
+    assert normalize([{"text": "18 秒"}]) != normalize([{"text": "八秒"}])
+
+    report = (results / "README.md").read_text(encoding="utf-8")
+    expected = {}
+    for path in results.glob("*.json"):
+        errors, length, raw_errors, raw_length, groups, matched, duration = scoring["measure"](path)
+        row = next(line for line in report.splitlines() if f"]({path.name})" in line)
+        assert f"{errors} ({errors / length:.2%}) | {raw_errors} ({raw_errors / raw_length:.2%})" in row
+        assert f"| {groups} | {matched:,} ms ({matched / duration:.2%})" in row
+        expected[f"../benchmarks/{results.name}/{path.name}"] = [
+            f"{errors / length:.2%} ({errors}/{length})",
+            str(groups),
+            f"{matched / duration:.2%}",
+        ]
+    assert len(expected) == 4
+    for filename in ("meeting-tools.html", "meeting-tools.en.html"):
+        page = BenchmarkRows()
+        page.feed((DOCS / "guides" / filename).read_text(encoding="utf-8"))
+        page.close()
+        assert page.results == expected, filename
+
+
+def test_trial_sheet_lists_the_tools_in_both_guides():
+    with (DOCS / "guides/trial.csv").open(encoding="utf-8-sig", newline="") as stream:
+        header, *tools = csv.reader(stream)
+    names = [row[0].split()[0] for row in tools]
+    assert len(set(names)) == len(tools) == 6
+    assert all(len(row) == len(header) for row in tools)
+    for filename in ("meeting-tools.html", "meeting-tools.en.html"):
+        guide = DOCS / "guides" / filename
+        assert "trial.csv" in Page(guide).links
+        sources = guide.read_text(encoding="utf-8").split("</table>", 1)[0]
+        assert all(name in sources for name in names)
