@@ -19,6 +19,7 @@ import { assignSpeaker, speakerLabel } from "./speaker-clips";
 import { dismissJob } from "../tasks";
 import { cancelLocalMinutes, localMinutes, usesLocalMinutes } from "../local-minutes";
 import { markedIndexes } from "./recording";
+import { mountNotes, type NotePad } from "./quick-notes";
 
 type SpeakerSuggestion = { index: number; name: string; evidence?: string };
 type SpeakerGuess = { started: number; elapsed?: number; suggestions?: SpeakerSuggestion[]; error?: string };
@@ -77,6 +78,12 @@ import { continueMeeting } from "./home";
 
 let audioEl: HTMLAudioElement | null = null;
 let detailTab: "minutes" | "transcript" = "minutes";
+let notePad: NotePad | undefined;
+
+export function leaveNotes(): void {
+  notePad?.dispose();
+  notePad = undefined;
+}
 
 export function stopAudio(): void {
   if (audioEl) {
@@ -92,6 +99,7 @@ const backLink = () => `<a class="back" href="#/meetings">${ICON.back}${t("会�
 
 /** `at`：从搜索结果点进来时要跳到的时间点（毫秒），打开转写并定位到那一句 */
 export async function renderDetail(id: string, keepTab = false, at?: number): Promise<void> {
+  leaveNotes();
   if (!keepTab) detailTab = at === undefined ? "minutes" : "transcript";
   main().innerHTML = `<div class="page">${backLink()}</div>`;
   const page = main().firstElementChild;
@@ -149,6 +157,7 @@ export async function renderDetail(id: string, keepTab = false, at?: number): Pr
             : ""
         }
       </div>
+      ${S.env?.quick_notes && !isIOS() ? '<section class="quick-notes" id="myNotes" hidden></section>' : ""}
       ${
         d.has_transcript
           ? `
@@ -169,6 +178,13 @@ export async function renderDetail(id: string, keepTab = false, at?: number): Pr
       }
       ${d.audio ? playerHTML() : ""}
     </div>`;
+
+  const host = $maybe("#myNotes");
+  if (host) notePad = mountNotes(host, {
+    id, readOnly: !!jobHere,
+    jump: d.audio ? seek : d.has_transcript ? ms => { detailTab = "transcript"; drawPane(); jumpTo(ms); } : undefined,
+    summarize: d.has_transcript ? revision => void summarizeNotes(id, revision) : undefined,
+  });
 
   $$<HTMLButtonElement>(".seg button").forEach(
     (b) =>
@@ -194,7 +210,7 @@ export async function renderDetail(id: string, keepTab = false, at?: number): Pr
   on("#aSheet", () => openActions(d));
   bindExportMenu(d);
   on("#aRegen", regenerate);
-  on("#aContinue", () => void continueMeeting({ id, title: d.title }));
+  on("#aContinue", () => void continueWithNotes(d));
   on("#aRename", () => renameSpeakers());
   on("#aGuess", guessSpeakers);
   updateSpeakerGuess(id);
@@ -202,12 +218,14 @@ export async function renderDetail(id: string, keepTab = false, at?: number): Pr
   on("#aHistory", showMinutesHistory);
   on("#aFolder", () => api(meetingPath(id, "/reveal"), { method: "POST" }));
   on("#aProcess", async () => {
+    if (!await prepareNotes(id)) return;
     try {
       const job = await api<Job>(meetingPath(id, "/process"), { method: "POST" });
       S.jobs = [...S.jobs.filter((j) => j.id !== job.id), job];
       renderDetail(id, true);
       poll();
     } catch (e) {
+      if (isCurrentMeeting(id)) notePad?.release();
       toast(errorMessage(e), true);
     }
   });
@@ -479,6 +497,7 @@ function drawGen(job: Job): void {
 export function updateDetailJob(job: Job, prev: Job): void {
   if (!S.detail || job.meeting !== S.detail.id) return;
   if (isBusy(job)) {
+    if (!isBusy(prev)) void notePad?.finish();
     const pane = $maybe("#pane");
     if (!pane) return;
     detailTab = "minutes";
@@ -627,7 +646,46 @@ async function showMinutesHistory(): Promise<void> {
   }
 }
 
-async function regenerate(): Promise<void> {
+// 开始另一项会锁定（或合并）这场会议的任务前，先把正在编辑的行写完。
+async function prepareNotes(id: string): Promise<boolean> {
+  if (jobOf(id)) return false;
+  if (notePad && !await notePad.finish()) {
+    if (isCurrentMeeting(id)) {
+      notePad?.release();
+      toast(t("先保存笔记，再继续", "Save your notes before continuing"), true);
+    }
+    return false;
+  }
+  return isCurrentMeeting(id) && !jobOf(id);
+}
+
+async function continueWithNotes(d: { id: string; title: string }): Promise<void> {
+  if (!await prepareNotes(d.id)) return;
+  await continueMeeting({ id: d.id, title: d.title });
+  if (isCurrentMeeting(d.id)) notePad?.release();
+}
+
+async function summarizeNotes(id: string, revision: string): Promise<void> {
+  try {
+    const { model, base_url, obsidian } = await api<Config>("/api/config");
+    if (!isCurrentMeeting(id) || jobOf(id)) return;
+    const endpoint = esc(model) + " · " + esc(base_url);
+    const body = t(
+      `这次会把「我的笔记」和转写发给 ${endpoint}。如果用的是在线服务，文字会离开本机。原笔记保留，生成的纪要可能包含笔记原文。`,
+      `This sends your notes and transcript to ${endpoint} once. Online providers receive this text off-device. Your original notes stay intact. The minutes may quote them.`,
+    ) + (obsidian.auto ? t(" 纪要也会自动保存到 Obsidian。", " Minutes will also be saved to Obsidian.") : "");
+    if (await confirmBox(t("带笔记生成纪要？", "Generate minutes with your notes?"), body, t("仅这一次", "Just this once"), false)
+        && isCurrentMeeting(id) && !jobOf(id)) {
+      await startMinutes({ notes_revision: revision, model, base_url, obsidian_auto: obsidian.auto });
+    }
+  } catch (error) { toast(errorMessage(error), true); }
+}
+
+interface NoteConsent { notes_revision: string; model: string; base_url: string; obsidian_auto: boolean }
+
+const regenerate = (): Promise<void> => startMinutes();
+
+async function startMinutes(consent?: NoteConsent): Promise<void> {
   if (!S.detail) return;
   if (isIOS() && usesLocalMinutes()) {
     if (S.jobs.some(isBusy)) return toast(t("请等待录音或转写任务完成", "Wait for recording or transcription to finish"));
@@ -635,12 +693,15 @@ async function regenerate(): Promise<void> {
     await localMinutes(S.detail, () => { void renderDetail(id, true); });
     return;
   }
+  const id = S.detail.id;
+  if (!await prepareNotes(id)) return;
   try {
-    const job = await api<Job>(meetingPath(S.detail.id, "/summarize"), { method: "POST" });
+    const job = await api<Job>(meetingPath(id, "/summarize"), { method: "POST", json: consent });
     S.jobs = [...S.jobs.filter((j) => j.id !== job.id), job];
-    updateDetailJob(job, { state: "idle" });
+    if (isCurrentMeeting(id)) updateDetailJob(job, { state: "idle" });
     poll();
   } catch (e) {
+    if (isCurrentMeeting(id)) notePad?.release();
     toast(errorMessage(e), true);
   }
 }
@@ -705,7 +766,7 @@ function openActions(d: MeetingDetail): void {
     ...(d.has_transcript && !busy ? [{ label: d.minutes ? t("重新生成纪要", "Regenerate minutes") : t("生成纪要", "Write minutes"), icon: ICON.redo, run: regenerate }] : []),
     ...(d.has_transcript ? [{ label: t("导出 SRT 字幕", "Export SRT subtitles"), icon: ICON.play, run: () => exportFile(d, "/srt") }] : []),
     // 这场会还没开完（被打断、App 被关掉）：再录一段，结束后自动接成一场
-    ...(d.audio && S.env?.merge && !busy ? [{ label: t("接着录", "Continue recording"), icon: ICON.mic, run: () => void continueMeeting({ id: d.id, title: d.title }) }] : []),
+    ...(d.audio && S.env?.merge && !busy ? [{ label: t("接着录", "Continue recording"), icon: ICON.mic, run: () => void continueWithNotes(d) }] : []),
   ];
   const people: SheetItem[] = d.speaker_list.length
     ? [
