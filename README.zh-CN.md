@@ -236,6 +236,7 @@ tingo ui                                                     # 打开图形界�
 用同一段录音复核数字、任务和负责人，再按设备与共享要求选择工具。
 
 - [Windows 和 Mac 上的开源会议纪要工具怎么选？](https://tancheng33.github.io/tingo/guides/meeting-tools.html)
+- [Mac 会议纪要怎么做？按系统版本查录音和离线总结](https://tancheng33.github.io/tingo/guides/mac-meeting-notes.html)
 - [腾讯会议和 Zoom 怎么录双方声音、整理会议纪要？](https://tancheng33.github.io/tingo/guides/record-online-meetings.html)
 - [中文录音怎么区分说话人？分错人、听错词怎么改？](https://tancheng33.github.io/tingo/guides/speaker-diarization.html)
 - [客户访谈怎么整理？从说话人校对到可核实的结论](https://tancheng33.github.io/tingo/guides/interview-notes.html)
