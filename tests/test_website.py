@@ -27,6 +27,8 @@ class Page(HTMLParser):
         self.installers = []
         self.scripts = set()
         self.images = []
+        self.structured = []
+        self.is_json = False
         self.feed(path.read_text(encoding="utf-8"))
         self.close()
 
@@ -46,8 +48,19 @@ class Page(HTMLParser):
                 self.installers.append((a["data-installer"], a["href"]))
         if tag == "img" and "src" in a:
             self.images.append(a)
-        if tag == "script" and "src" in a:
-            self.scripts.add(a["src"])
+        if tag == "script":
+            self.is_json = a.get("type") == "application/ld+json"
+            if "src" in a:
+                self.scripts.add(a["src"])
+
+    def handle_data(self, data):
+        if self.is_json:
+            obj = json.loads(data)
+            self.structured.extend(obj if isinstance(obj, list) else [obj])
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.is_json = False
 
 
 def test_desktop_share_cards_match_language_and_png_size():
@@ -81,6 +94,26 @@ def test_sitemap_matches_pages_and_language_links():
         assert page.alternates == languages[url], path
         for alternate in page.alternates.values():
             assert languages[alternate] == languages[url], path
+
+
+@pytest.mark.parametrize("home,ext", [("index.html", ".html"), ("en.html", ".en.html")])
+def test_homepage_links_and_desktop_facts(home, ext):
+    page = Page(DOCS / home)
+    assert {"desktop", "guides", "faq", "download"} <= page.ids
+    assert {"#guides", "#faq", "guides/free-meeting-notes" + ext} <= page.links
+    guide = "guides/mac-meeting-notes" + ext
+    assert guide + "#check" in page.links
+    assert "check" in Page(DOCS / guide).ids
+
+    app, faq = page.structured
+    assert app["@type"] == "SoftwareApplication" and app["@id"] == BASE + "#desktop"
+    assert app["description"] == page.meta["description"] == page.meta["og:description"]
+    assert app["url"] == page.canonical[0] == page.meta["og:url"]
+    assert faq["@type"] == "FAQPage"
+    source = (DOCS / home).read_text(encoding="utf-8")
+    for question in faq["mainEntity"]:
+        assert f"<summary>{question['name']}</summary>" in source
+        assert f"<p>{question['acceptedAnswer']['text']}</p>" in source
 
 
 @pytest.mark.parametrize("home,guide", [("index.html", "guides/install.html"), ("en.html", "guides/install.en.html")])
