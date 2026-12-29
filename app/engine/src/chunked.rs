@@ -13,6 +13,8 @@ use crate::audio::{
     duck_mix_default, find_cut, find_live_cut, GrowingWav, NoiseFloor, LIVE_MAX_CHUNK_S, LIVE_MIN_CHUNK_S, MAX_CHUNK_S, MIN_CHUNK_S, SEARCH_S,
 };
 use crate::cluster::cluster;
+
+mod turns;
 use crate::transcript::{Sentence, Transcript};
 
 const MIX_MARGIN_S: f64 = 1.0; // 混音时往前多读一点，让"让路"的保持时间跨片段连续
@@ -130,7 +132,10 @@ impl Chunker {
     /// 全部声纹统一聚类，得到说话人编号全场一致的转写。
     pub fn assemble(&mut self, source: &Path) -> Transcript {
         let t = Instant::now();
-        let speaker = segment_speakers(&self.segments);
+        let labels = clustered_windows(&self.segments);
+        let mut winners = majority_votes(&labels);
+        turns::refine(&mut self.segments, &mut winners, &labels);
+        let speaker = assign_short_turns(&self.segments, winners);
         let first = speaker.iter().flatten().next().copied().unwrap_or(0);
         self.timings.cluster_s = t.elapsed().as_secs_f64();
         self.timings.segments = self.segments.len();
@@ -162,23 +167,35 @@ fn has_voice(seg: &Segment) -> bool {
 /// 太短的段（见 [`MIN_VOICE_MS`]）不参与聚类，归给声音最像的一位，都不像就归给前一段，开头的归给第一位；
 /// 整场都没有够长的段时是 None。
 fn segment_speakers(segments: &[Segment]) -> Vec<Option<usize>> {
-    let mut owner = Vec::new(); // 每个小窗属于哪一段
-    let mut emb = Vec::new();
-    for (i, seg) in segments.iter().enumerate().filter(|(_, g)| has_voice(g)) {
-        for e in &seg.embeddings {
-            owner.push(i);
-            emb.push(e.clone());
+    // A live preview retains its original line count until recording stops.
+    let labels = clustered_windows(segments);
+    assign_short_turns(segments, majority_votes(&labels))
+}
+
+fn clustered_windows(segments: &[Segment]) -> Vec<Vec<usize>> {
+    let emb: Vec<_> = segments.iter().filter(|s| has_voice(s))
+        .flat_map(|s| s.embeddings.iter().cloned()).collect();
+    let mut labels = cluster(&emb).into_iter();
+    segments.iter().map(|seg| {
+        if has_voice(seg) {
+            labels.by_ref().take(seg.embeddings.len()).collect()
+        } else {
+            Vec::new()
         }
-    }
-    let labels = cluster(&emb);
-    let mut votes: Vec<std::collections::BTreeMap<usize, usize>> = vec![Default::default(); segments.len()];
-    for (&i, &l) in owner.iter().zip(&labels) {
-        *votes[i].entry(l).or_default() += 1;
-    }
-    let mut speaker: Vec<Option<usize>> = votes
-        .iter()
-        .map(|v| v.iter().max_by_key(|(l, n)| (**n, std::cmp::Reverse(**l))).map(|(l, _)| *l))
-        .collect();
+    }).collect()
+}
+
+fn majority_votes(labels: &[Vec<usize>]) -> Vec<Option<usize>> {
+    labels.iter().map(|windows| {
+        let mut votes = std::collections::BTreeMap::<usize, usize>::new();
+        for &label in windows {
+            *votes.entry(label).or_default() += 1;
+        }
+        votes.into_iter().max_by_key(|&(label, n)| (n, std::cmp::Reverse(label))).map(|(label, _)| label)
+    }).collect()
+}
+
+fn assign_short_turns(segments: &[Segment], mut speaker: Vec<Option<usize>>) -> Vec<Option<usize>> {
     let mut voices = LiveSpeakers::default();
     voices.reset(segments, &speaker);
     let mut last = speaker.iter().flatten().next().copied();
