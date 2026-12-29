@@ -537,12 +537,12 @@ mod tests {
     fn speech_context_never_reads_past_the_audio() {
         let mut empty = [];
         add_context(&mut empty, 0, 4, 3);
-        let mut spans = [1..5];
-        add_context(&mut spans, 6, 4, 3);
-        assert_eq!(spans[0], 0..6);
-        let mut spans = [9..14];
-        add_context(&mut spans, 30, 4, 3);
-        assert_eq!(spans[0], 5..17);
+        let mut single = 1..5;
+        add_context(std::slice::from_mut(&mut single), 6, 4, 3);
+        assert_eq!(single, 0..6);
+        let mut single = 9..14;
+        add_context(std::slice::from_mut(&mut single), 30, 4, 3);
+        assert_eq!(single, 5..17);
     }
 
     #[test]
