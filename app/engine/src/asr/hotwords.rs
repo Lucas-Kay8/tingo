@@ -76,10 +76,34 @@ fn encode(raw: &str, terms: &[String]) -> Option<(String, String)> {
     (!supported.is_empty()).then(|| (symbols, supported.join("\n")))
 }
 
+// Removing the Han word-start marker for the hint encoder also removes
+// the space after an English word. Restore it before computing byte offsets.
+// Leave numbers, punctuation and existing spaces alone.
+pub(super) fn restore_word_boundaries(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut after_letter = false;
+    for ch in text.chars() {
+        if after_letter && is_cjk(ch) {
+            out.push(' ');
+        }
+        out.push(ch);
+        after_letter = ch.is_ascii_alphabetic();
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::asr::AsrKind;
+
+    #[test]
+    fn latin_words_keep_their_boundary_when_hints_are_enabled() {
+        let raw = "下次选 Mac还是 PC？B 方案在 3月12日。";
+        let expected = "下次选 Mac 还是 PC？B 方案在 3月12日。";
+        assert_eq!(restore_word_boundaries(raw), expected);
+        assert_eq!(restore_word_boundaries(expected), expected);
+    }
 
     const SYMBOLS: &str = "<blk> 0\n▁会 1\n▁议 2\n▁室 3\n▁Test 4\ning 5\n▁， 6\n";
 

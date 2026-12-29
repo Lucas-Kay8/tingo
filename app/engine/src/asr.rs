@@ -224,6 +224,7 @@ pub struct Engine {
     rec: Option<OfflineRecognizer>,
     /// 流式模型（X-ASR）用这个；每段整段喂进去再收尾
     online: Option<OnlineRecognizer>,
+    adapted_han_tokens: bool,
     apple_bin: Option<PathBuf>,
     punct: Option<OfflinePunctuation>,
     spk: SpeakerEmbeddingExtractor,
@@ -283,6 +284,7 @@ impl Engine {
         let hotwords = kind.recognition_terms(hotwords);
         let mut cfg = OfflineRecognizerConfig::default();
         cfg.model_config.num_threads = threads;
+        let mut adapted_han_tokens = false;
         let online = if kind == AsrKind::XAsr {
             let dir = models.asr_dir(kind);
             let mut c = OnlineRecognizerConfig::default();
@@ -294,6 +296,7 @@ impl Engine {
             c.decoding_method = Some("modified_beam_search".into());
             c.max_active_paths = 4;
             hotwords::configure(&mut c, &dir.join(XASR_FILES[3]), &hotwords);
+            adapted_han_tokens = c.hotwords_buf.is_some();
             Some(OnlineRecognizer::create(&c).ok_or(tr("识别模型加载失败", "Couldn't load the speech recognition model"))?)
         } else {
             None
@@ -390,6 +393,7 @@ impl Engine {
             language: if kind.uses_language() { language.to_string() } else { String::new() },
             rec,
             online,
+            adapted_han_tokens,
             apple_bin: None,
             punct,
             spk,
@@ -499,7 +503,14 @@ impl Engine {
                 rec.decode(&stream);
             }
             return rec.get_result(&stream)
-                .map(|r| timing::decoded(&r.text, &r.tokens, r.timestamps.as_deref(), audio.len()))
+                .map(|r| {
+                    let text = if self.adapted_han_tokens {
+                        hotwords::restore_word_boundaries(&r.text)
+                    } else {
+                        r.text
+                    };
+                    timing::decoded(&text, &r.tokens, r.timestamps.as_deref(), audio.len())
+                })
                 .unwrap_or_default();
         }
         let Some(rec) = &self.rec else { return Default::default() };
