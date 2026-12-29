@@ -21,6 +21,14 @@ pub const SR: usize = 16000;
 /// X-ASR 的文件（1.92 秒一块的流式模型：几个版本里最准的，延迟对逐段识别无所谓）
 pub const XASR_FILES: [&str; 4] = ["encoder-1920ms.onnx", "decoder-1920ms.onnx", "joiner-1920ms.onnx", "tokens.txt"];
 
+// Non-streaming INT8 package. File order is also the transducer load order.
+const COMPACT_FILES: [&str; 4] = [
+    "encoder-epoch-99-avg-1.int8.onnx",
+    "decoder-epoch-99-avg-1.onnx",
+    "joiner-epoch-99-avg-1.int8.onnx",
+    "tokens.txt",
+];
+
 /// 识别模型共用 VAD 和声纹模型，只有部分引擎需要独立标点模型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AsrKind {
@@ -32,11 +40,13 @@ pub enum AsrKind {
     Parakeet,
     /// X-ASR-zh-en（上海交大等）：中英双语的流式 Zipformer，自带标点和大小写
     XAsr,
+    /// 每句话整体解码的中英双语模型，INT8 权重，自带标点。
+    XAsrInt8,
 }
 
 impl AsrKind {
     pub const DEFAULT: Self = Self::XAsr;
-    pub const ALL: [Self; 6] = [Self::XAsr, Self::Paraformer, Self::SenseVoice, Self::FunAsrNano, Self::AppleSpeech, Self::Parakeet];
+    pub const ALL: [Self; 7] = [Self::XAsr, Self::XAsrInt8, Self::Paraformer, Self::SenseVoice, Self::FunAsrNano, Self::AppleSpeech, Self::Parakeet];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -46,6 +56,7 @@ impl AsrKind {
             AsrKind::AppleSpeech => "apple-speech",
             AsrKind::Parakeet => "parakeet",
             AsrKind::XAsr => "x-asr",
+            AsrKind::XAsrInt8 => "x-asr-int8",
         }
     }
 
@@ -61,7 +72,11 @@ impl AsrKind {
     /// 模型自己会加标点（不用再过 CT-Transformer）。SenseVoice 按 VAD 切出的短段识别时基本不出标点，照样要过；
     /// Parakeet、X-ASR 自带标点和大小写
     pub(crate) fn punctuates(self) -> bool {
-        matches!(self, AsrKind::FunAsrNano | AsrKind::AppleSpeech | AsrKind::Parakeet | AsrKind::XAsr)
+        matches!(self, AsrKind::FunAsrNano | AsrKind::AppleSpeech | AsrKind::Parakeet | AsrKind::XAsr | AsrKind::XAsrInt8)
+    }
+
+    fn is_x_asr(self) -> bool {
+        matches!(self, Self::XAsr | Self::XAsrInt8)
     }
 }
 
@@ -104,6 +119,7 @@ impl ModelPaths {
             AsrKind::AppleSpeech => "apple-speech",
             AsrKind::Parakeet => "parakeet",
             AsrKind::XAsr => "x-asr",
+            AsrKind::XAsrInt8 => "x-asr-int8",
         })
     }
     pub fn asr_files(&self, kind: AsrKind) -> Vec<PathBuf> {
@@ -125,6 +141,7 @@ impl ModelPaths {
                 d.join("tokens.txt"),
             ],
             AsrKind::XAsr => XASR_FILES.iter().map(|f| d.join(f)).collect(),
+            AsrKind::XAsrInt8 => COMPACT_FILES.iter().map(|f| d.join(f)).collect(),
         }
     }
     pub fn base(&self) -> [PathBuf; 2] {
@@ -294,6 +311,15 @@ impl Engine {
                     n.hotwords = Some(hotwords.join(","));
                 }
             }
+            AsrKind::XAsrInt8 => {
+                let t = &mut cfg.model_config.transducer;
+                t.encoder = path_str(&dir.join(COMPACT_FILES[0]));
+                t.decoder = path_str(&dir.join(COMPACT_FILES[1]));
+                t.joiner = path_str(&dir.join(COMPACT_FILES[2]));
+                cfg.model_config.tokens = path_str(&dir.join(COMPACT_FILES[3]));
+                cfg.decoding_method = Some("modified_beam_search".into());
+                cfg.max_active_paths = 4;
+            }
             AsrKind::Parakeet => {
                 let t = &mut cfg.model_config.transducer;
                 t.encoder = path_str(&dir.join("encoder.int8.onnx"));
@@ -332,7 +358,7 @@ impl Engine {
         vad.silero_vad.model = path_str(&models.vad());
         // X-ASR can decode short, quiet turns. Keep the post-decode noise
         // filter and the pause needed to separate adjacent voices.
-        let x_asr = kind == AsrKind::XAsr;
+        let x_asr = kind.is_x_asr();
         vad.silero_vad.threshold = if x_asr { 0.30 } else { 0.5 };
         vad.silero_vad.min_silence_duration = 0.3;
         vad.silero_vad.min_speech_duration = if x_asr { 0.16 } else { 0.25 };
@@ -419,7 +445,7 @@ impl Engine {
         let mut spans = Vec::new();
         while let Some(seg) = vad.front() {
             let start = seg.start().max(0) as usize;
-            if self.kind == AsrKind::XAsr {
+            if self.kind.is_x_asr() {
                 let end = start.saturating_add(seg.n().max(0) as usize).min(samples.len());
                 if start < end {
                     spans.push(start..end);
@@ -453,7 +479,8 @@ impl Engine {
         let stream = rec.create_stream();
         stream.accept_waveform(SR as i32, audio);
         rec.decode(&stream);
-        stream.get_result().map(|r| r.text).unwrap_or_default()
+        let text = stream.get_result().map(|r| r.text).unwrap_or_default();
+        if self.kind.is_x_asr() { tidy_cjk_spaces(&text) } else { text }
     }
 
     pub(crate) fn voice_vector(&self, audio: &[f32]) -> Option<Vec<f32>> {
