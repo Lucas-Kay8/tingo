@@ -329,8 +329,7 @@ impl AppState {
         let paths = self.model_paths();
         let kind = paths.active();
         let cfg = self.config();
-        // Fun-ASR-Nano 在加载时就要拿到热词；SenseVoice、Fun-ASR-Nano 加载时定下会议语言
-        let hot = if kind == AsrKind::FunAsrNano { cfg.hotwords } else { Vec::new() };
+        let hot = kind.recognition_terms(&cfg.hotwords);
         let lang = if kind.uses_language() { cfg.asr_language } else { String::new() };
         let current = || {
             self.engine

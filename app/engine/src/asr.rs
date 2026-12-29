@@ -16,6 +16,8 @@ use sherpa_onnx::{
 
 use crate::i18n::tr;
 
+mod hotwords;
+
 pub const SR: usize = 16000;
 
 /// X-ASR 的文件（1.92 秒一块的流式模型：几个版本里最准的，延迟对逐段识别无所谓）
@@ -62,6 +64,16 @@ impl AsrKind {
 
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|k| k.id() == id)
+    }
+
+    /// The engine cache only depends on terms used at recognition time.
+    /// Keep the full glossary in the settings for the minutes generator.
+    pub(crate) fn recognition_terms(self, words: &[String]) -> Vec<String> {
+        match self {
+            AsrKind::XAsr => hotwords::chinese_phrases(words),
+            AsrKind::FunAsrNano => words.to_vec(),
+            _ => Vec::new(),
+        }
     }
 
     /// 能指定会议语言（[asr] language）；Paraformer 只认中文，Parakeet 只认英文
@@ -201,7 +213,7 @@ pub struct Segment {
 
 pub struct Engine {
     pub kind: AsrKind,
-    /// 加载时交给模型的热词（只有 Fun-ASR-Nano 用；热词变了要重新加载）
+    /// 加载时交给模型的热词（有效热词变化后重新加载）
     pub hotwords: Vec<String>,
     /// 加载时定下的会议语言（zh | en | auto；Paraformer 不用，为空。语言变了要重新加载）
     pub language: String,
@@ -264,6 +276,7 @@ impl Engine {
             let m = missing.display();
             return Err(tr(&format!("缺少模型文件：{m}"), &format!("Missing model file: {m}")).into());
         }
+        let hotwords = kind.recognition_terms(hotwords);
         let mut cfg = OfflineRecognizerConfig::default();
         cfg.model_config.num_threads = threads;
         let online = if kind == AsrKind::XAsr {
@@ -276,6 +289,7 @@ impl Engine {
             c.model_config.num_threads = threads;
             c.decoding_method = Some("modified_beam_search".into());
             c.max_active_paths = 4;
+            hotwords::configure(&mut c, &dir.join(XASR_FILES[3]), &hotwords);
             Some(OnlineRecognizer::create(&c).ok_or(tr("识别模型加载失败", "Couldn't load the speech recognition model"))?)
         } else {
             None
@@ -368,7 +382,7 @@ impl Engine {
         vad.num_threads = 1;
         Ok(Self {
             kind,
-            hotwords: if kind == AsrKind::FunAsrNano { hotwords.to_vec() } else { Vec::new() },
+            hotwords,
             language: if kind.uses_language() { language.to_string() } else { String::new() },
             rec,
             online,
@@ -380,8 +394,7 @@ impl Engine {
         })
     }
 
-    /// 识别一段 16 kHz 单声道音频。`offset_ms` 是这段在整场会议里的起点。
-    /// 除了 Fun-ASR-Nano，识别模型都不支持热词；热词在生成纪要时作为术语表交给大模型纠正。
+    /// 检查本机的系统语音模型。
     pub fn with_apple_helper(mut self, bin: &Path) -> Result<Self, String> {
         let status = crate::apple_speech::status(bin, &self.language)?;
         if !status.available || !status.ready { return Err("请先检查／安装系统语音模型 / Install the system speech model first".into()); }
@@ -395,6 +408,7 @@ impl Engine {
         VoiceActivityDetector::create(&self.vad, 60.0)
     }
 
+    /// 识别一段 16 kHz 单声道音频，时间以整场会议为起点。
     pub fn transcribe(&self, samples: &[f32], offset_ms: u64) -> Result<Vec<Segment>, String> {
         let _guard = self.lock.lock().unwrap();
         if self.kind == AsrKind::AppleSpeech {
