@@ -456,13 +456,17 @@ pub fn agc(audio: &[f32]) -> Vec<f32> {
 /// 自动增益最多放大多少分贝：再大就会把纯底噪拉成"有人说话"
 pub const AGC_MAX_GAIN_DB: f32 = 24.0;
 
-/// 一段识别结果至少要比周围底噪响这么多分贝才算有人说话，见 [`NoiseFloor`]。
+/// 通常要求一段识别结果至少比周围底噪高这么多分贝。
 /// 实测没人说话时（风扇、空调、远处的动静）识别出的"嗯""好的""是不是"只比底噪高 2.5～8 dB，
 /// 正常说话大多高 13～37 dB，离麦克风远的轻声说话也大多在 10 dB 以上。
 pub const MIN_SPEECH_SNR_DB: f32 = 9.0;
+/// 远处的整句话可能只有 5～9 dB。仅在音高和识别内容同时支持时保留。
+const WEAK_PHRASE_SNR_DB: f32 = 5.0;
+/// 远场语音的基音时断时续，句子越长，浊音占比未必越高。找 5 帧（步长 20 ms）作佐证。
+const MIN_PHRASE_FRAMES: usize = 5;
 /// 不到 [`SHORT_MS`]、比底噪响但几乎没有浊音（[`voiced_fraction`] 不到这个比例）的段是敲键盘、点鼠标、碰桌子这类声音，
 /// 除非响到 [`LOUD_SNR_DB`]。实测这类误识别都不到 1 秒，浊音比例 0～0.04；
-/// 更长的段不看浊音：远处有人说话时噪声盖住了音高，整句浊音也可能测成 0，挡掉就漏了真话。
+/// 正常音量的长段不看浊音：远处有人说话时噪声盖住了音高，挡掉就漏了真话。
 pub const MIN_VOICED: f32 = 0.05;
 pub const SHORT_MS: u64 = 1000;
 pub const LOUD_SNR_DB: f32 = 20.0;
@@ -515,24 +519,54 @@ impl NoiseFloor {
 
     /// `[start_ms, end_ms)` 这段（原始音频 `audio`）像不像有人在说话；判断不了时算是
     pub fn is_speech(&self, start_ms: u64, end_ms: u64, audio: &[f32]) -> bool {
+        self.keep_transcript(start_ms, end_ms, audio, "")
+    }
+
+    pub(crate) fn keep_transcript(&self, start_ms: u64, end_ms: u64, audio: &[f32], text: &str) -> bool {
         match self.snr(start_ms, end_ms) {
             None => true,
-            Some(snr) if snr < MIN_SPEECH_SNR_DB => false,
+            Some(snr) if snr < MIN_SPEECH_SNR_DB => {
+                snr >= WEAK_PHRASE_SNR_DB
+                    && end_ms.saturating_sub(start_ms) > SHORT_MS
+                    && has_phrase(text)
+                    && voiced_frames(audio).0 >= MIN_PHRASE_FRAMES
+            }
             Some(snr) if snr < LOUD_SNR_DB && end_ms.saturating_sub(start_ms) <= SHORT_MS => voiced_fraction(audio) >= MIN_VOICED,
             Some(_) => true,
         }
     }
 }
 
+// 轻声段至少要有四个不同的文字或数字。标点和反复的语气词不作证据。
+fn has_phrase(text: &str) -> bool {
+    let mut distinct = Vec::with_capacity(4);
+    for c in text.chars().filter(|c| c.is_alphanumeric()) {
+        let c = c.to_ascii_lowercase();
+        if !distinct.contains(&c) {
+            distinct.push(c);
+            if distinct.len() == 4 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// 一段音频里有音高（浊音）的比例：40 毫秒一帧、每 20 毫秒一次，只看比段内最响处低不到 25 dB 的帧，
 /// 自相关在 70～400 Hz 的基音周期上超过 0.5 就算浊音。说话（连"嗯"这样的鼻音）都有浊音，
 /// 键盘、鼠标、碰撞这类声音是宽带的冲击，没有周期。
 pub fn voiced_fraction(audio: &[f32]) -> f32 {
+    let (voiced, loud) = voiced_frames(audio);
+    voiced as f32 / loud.max(1) as f32
+}
+
+// 有音高的帧数，以及参与判断的总帧数。
+fn voiced_frames(audio: &[f32]) -> (usize, usize) {
     const F: usize = SR / 25;
     const HOP: usize = SR / 50;
     const LAGS: std::ops::Range<usize> = SR / 400..SR / 70;
     if audio.len() < F {
-        return 0.0;
+        return (0, 0);
     }
     let frames: Vec<&[f32]> = (0..=audio.len() - F).step_by(HOP).map(|i| &audio[i..i + F]).collect();
     let db: Vec<f32> = frames.iter().map(|f| level_db(f)).collect();
@@ -554,7 +588,7 @@ pub fn voiced_fraction(audio: &[f32]) -> f32 {
             .fold(f32::MIN, f32::max);
         voiced += (best / energy > 0.5) as usize;
     }
-    voiced as f32 / loud.max(1) as f32
+    (voiced, loud)
 }
 
 fn level_db(x: &[f32]) -> f32 {

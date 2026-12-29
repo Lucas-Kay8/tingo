@@ -69,7 +69,7 @@ impl Chunker {
         let at = |ms: u64| ((ms.saturating_sub(offset_ms) as usize) * SR / 1000).min(chunk.len());
         segs.retain(|g| {
             let audio = &chunk[at(g.start_ms)..at(g.end_ms).max(at(g.start_ms))];
-            self.noise.is_speech(g.start_ms, g.end_ms, audio)
+            self.noise.keep_transcript(g.start_ms, g.end_ms, audio, &g.text)
         });
         segs
     }
@@ -614,6 +614,30 @@ pub fn wav_path(dir: &Path, source: &str) -> PathBuf {
 #[cfg(test)]
 mod live_tests {
     use super::*;
+
+    #[test]
+    fn weak_phrases_need_both_voicing_and_distinct_text() {
+        // 前后 4 秒是底噪，中间 2 秒音量仅高 6 dB。也覆盖切段后的非零偏移。
+        let mut audio: Vec<_> = (0..10 * SR)
+            .map(|i| (i as f32 * 180.0 * std::f32::consts::TAU / SR as f32).sin() * 0.002)
+            .collect();
+        for v in &mut audio[4 * SR..6 * SR] {
+            *v *= 2.0;
+        }
+        let mut c = Chunker::default();
+        c.feed(&audio);
+        let keep = |text: &str, start_ms: u64, len: u64, chunk: &[f32]| {
+            let line = Segment { text: text.into(), start_ms, end_ms: start_ms + len, embeddings: vec![] };
+            !c.drop_noise(vec![line], chunk, 3000).is_empty()
+        };
+        let chunk = &audio[3 * SR..8 * SR];
+        assert!(keep("合同下周再看。", 4000, 2000, chunk));
+        assert!(!keep("合同下周再看。", 4000, 900, chunk));
+        assert!(!keep("嗯，嗯，嗯。", 4000, 2000, chunk));
+        assert!(!keep("OK, ok!", 4000, 2000, chunk));
+        assert!(!keep("合同下周再看。", 6200, 1700, chunk));
+        assert!(!keep("合同下周再看。", 4000, 2000, &vec![0.; chunk.len()]));
+    }
 
     #[test]
     fn live_speakers_reuse_close_voices_and_split_distinct_ones() {
