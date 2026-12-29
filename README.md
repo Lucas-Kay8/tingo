@@ -140,6 +140,7 @@ Choose a local recognizer in **Settings → Speech model**. New desktop installa
 | Model | Best for |
 |---|---|
 | **X-ASR zh-en** (default) | English, Chinese or both in the same meeting, with automatic punctuation and capitalization |
+| **X-ASR zh-en INT8** | A smaller bilingual model that decodes one speech segment at a time. The 136 MB download reuses the existing voice and speech detection models |
 | **SenseVoice** | English, Chinese, Japanese, Korean and Cantonese, including mixed-language meetings |
 | **Paraformer-large** | Fast, low-memory transcription for Chinese meetings |
 | **Fun-ASR-Nano** | Applying your hotwords, such as names and project codes, during transcription. Uses about 2 GB of memory |
