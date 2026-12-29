@@ -4,6 +4,7 @@
 //! 这条路线的选型依据见 spike/sherpa/RESULTS.md。识别结果没有逐字时间戳，
 //! 所以按 VAD 切出的语音段识别、每段提一个声纹，说话人以语音段为单位判断。
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -224,6 +225,21 @@ fn funasr_nano_language(lang: &str) -> Option<String> {
     }
 }
 
+// Restore quiet word boundaries using only audio that the detector left
+// between turns. Split a short pause evenly so a syllable is never decoded
+// in both neighbouring segments. Ranges are ordered, nonempty and in bounds.
+fn add_context(spans: &mut [Range<usize>], len: usize, before: usize, after: usize) {
+    let Some((mut prev, rest)) = spans.split_first_mut() else { return };
+    prev.start = prev.start.saturating_sub(before);
+    for next in rest {
+        let half = next.start.saturating_sub(prev.end) / 2;
+        prev.end += after.min(half);
+        next.start -= before.min(half);
+        prev = next;
+    }
+    prev.end = prev.end.saturating_add(after).min(len);
+}
+
 impl Engine {
     /// `language` 是配置里的会议语言（zh | en | auto），只有 SenseVoice、Fun-ASR-Nano 用
     pub fn load(models: &ModelPaths, kind: AsrKind, hotwords: &[String], language: &str, threads: i32) -> Result<Self, String> {
@@ -313,9 +329,12 @@ impl Engine {
 
         let mut vad = VadModelConfig::default();
         vad.silero_vad.model = path_str(&models.vad());
-        vad.silero_vad.threshold = 0.5;
+        // X-ASR can decode short, quiet turns. Keep the post-decode noise
+        // filter and the pause needed to separate adjacent voices.
+        let x_asr = kind == AsrKind::XAsr;
+        vad.silero_vad.threshold = if x_asr { 0.30 } else { 0.5 };
         vad.silero_vad.min_silence_duration = 0.3;
-        vad.silero_vad.min_speech_duration = 0.25;
+        vad.silero_vad.min_speech_duration = if x_asr { 0.16 } else { 0.25 };
         vad.silero_vad.window_size = 512;
         vad.silero_vad.max_speech_duration = 10.0;
         vad.sample_rate = SR as i32;
@@ -375,9 +394,8 @@ impl Engine {
         }
         vad.flush();
         let mut out = Vec::new();
-        while let Some(seg) = vad.front() {
-            let audio = seg.samples();
-            let start = offset_ms + seg.start() as u64 * 1000 / SR as u64;
+        let mut recognize = |at: usize, audio: &[f32]| {
+            let start = offset_ms + at as u64 * 1000 / SR as u64;
             let end = start + audio.len() as u64 * 1000 / SR as u64;
             let raw = self.decode(audio);
             let raw = raw.trim();
@@ -396,7 +414,23 @@ impl Engine {
                     embeddings,
                 });
             }
+        };
+        let mut spans = Vec::new();
+        while let Some(seg) = vad.front() {
+            let start = seg.start().max(0) as usize;
+            if self.kind == AsrKind::XAsr {
+                let end = start.saturating_add(seg.n().max(0) as usize).min(samples.len());
+                if start < end {
+                    spans.push(start..end);
+                }
+            } else {
+                recognize(start, seg.samples());
+            }
             vad.pop();
+        }
+        add_context(&mut spans, samples.len(), SR * 320 / 1000, SR * 240 / 1000);
+        for span in spans {
+            recognize(span.start, &samples[span]);
         }
         Ok(out)
     }
@@ -498,6 +532,27 @@ pub fn windows(len: usize) -> impl Iterator<Item = (usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_context_never_reads_past_the_audio() {
+        let mut empty = [];
+        add_context(&mut empty, 0, 4, 3);
+        let mut spans = [1..5];
+        add_context(&mut spans, 6, 4, 3);
+        assert_eq!(spans[0], 0..6);
+        let mut spans = [9..14];
+        add_context(&mut spans, 30, 4, 3);
+        assert_eq!(spans[0], 5..17);
+    }
+
+    #[test]
+    fn speech_context_shares_short_pauses_and_respects_touching_turns() {
+        let mut spans = [2..4, 9..11, 11..12, 30..33];
+        add_context(&mut spans, 35, 4, 3);
+        assert_eq!(spans, [0..6, 7..11, 11..15, 26..35]);
+        assert!(spans.windows(2).all(|pair| pair[0].end <= pair[1].start));
+    }
+
 
     #[test]
     fn apple_selection_survives_without_onnx_files() {
