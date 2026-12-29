@@ -147,6 +147,8 @@ Choose a local recognizer in **Settings → Speech model**. New desktop installa
 | **Parakeet-TDT 0.6B v2** | English-only meetings, with automatic punctuation and capitalization |
 | **Apple Speech** | macOS 26+: the system's on-device recognizer for English or Chinese, with language assets managed by macOS |
 
+The default X-ASR model can use up to 128 distinct phrases from **Settings → Hotwords** during transcription. Use 3 to 12 Chinese characters per phrase. X-ASR skips phrases with characters outside its vocabulary. The full glossary, including temporary meeting hints, remains available for minutes. The INT8 model uses the glossary only for minutes.
+
 Speaker separation always uses Tingo's own voice model, whichever recognizer you pick.
 
 <p align="center"><img src="docs/screenshots/en/settings.png" width="820" alt="Settings: speech models"></p>
