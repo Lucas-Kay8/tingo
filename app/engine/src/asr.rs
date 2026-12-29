@@ -427,6 +427,9 @@ impl Engine {
             let raw = self.decode(audio);
             let raw = raw.trim();
             if !raw.is_empty() {
+                if self.kind == AsrKind::XAsrInt8 && !crate::audio::plausible_short_turn(audio, raw) {
+                    return;
+                }
                 let text = match &self.punct {
                     Some(p) => p.add_punctuation(raw).unwrap_or_else(|| raw.to_string()),
                     None => raw.to_string(),

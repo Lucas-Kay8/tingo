@@ -529,7 +529,7 @@ impl NoiseFloor {
                 snr >= WEAK_PHRASE_SNR_DB
                     && end_ms.saturating_sub(start_ms) > SHORT_MS
                     && has_phrase(text)
-                    && voiced_frames(audio).0 >= MIN_PHRASE_FRAMES
+                    && voiced_frames(audio).voiced >= MIN_PHRASE_FRAMES
             }
             Some(snr) if snr < LOUD_SNR_DB && end_ms.saturating_sub(start_ms) <= SHORT_MS => voiced_fraction(audio) >= MIN_VOICED,
             Some(_) => true,
@@ -556,27 +556,48 @@ fn has_phrase(text: &str) -> bool {
 /// 自相关在 70～400 Hz 的基音周期上超过 0.5 就算浊音。说话（连"嗯"这样的鼻音）都有浊音，
 /// 键盘、鼠标、碰撞这类声音是宽带的冲击，没有周期。
 pub fn voiced_fraction(audio: &[f32]) -> f32 {
-    let (voiced, loud) = voiced_frames(audio);
-    voiced as f32 / loud.max(1) as f32
+    let frames = voiced_frames(audio);
+    frames.voiced as f32 / frames.loud.max(1) as f32
 }
 
-// 有音高的帧数，以及参与判断的总帧数。
-fn voiced_frames(audio: &[f32]) -> (usize, usize) {
+// The compact decoder sometimes turns a transient, e.g. a sneeze, into a
+// very short word. Short answers can be fricative or weakly voiced,
+// so withhold one only when most audible frames are dominated by
+// high-frequency energy and fewer than half are voiced.
+pub(crate) fn plausible_short_turn(audio: &[f32], text: &str) -> bool {
+    if audio.is_empty() {
+        return false;
+    }
+    if audio.len() > 3 * SR || text.chars().filter(|c| c.is_alphanumeric()).nth(4).is_some() {
+        return true;
+    }
+    let f = voiced_frames(audio);
+    f.noisy * 2 <= f.loud || f.voiced * 2 >= f.loud
+}
+
+#[derive(Default)]
+struct FrameCounts {
+    loud: usize,
+    voiced: usize,
+    noisy: usize,
+}
+
+fn voiced_frames(audio: &[f32]) -> FrameCounts {
     const F: usize = SR / 25;
     const HOP: usize = SR / 50;
     const LAGS: std::ops::Range<usize> = SR / 400..SR / 70;
     if audio.len() < F {
-        return (0, 0);
+        return FrameCounts::default();
     }
     let frames: Vec<&[f32]> = (0..=audio.len() - F).step_by(HOP).map(|i| &audio[i..i + F]).collect();
     let db: Vec<f32> = frames.iter().map(|f| level_db(f)).collect();
     let top = db.iter().copied().fold(f32::MIN, f32::max);
-    let (mut loud, mut voiced) = (0, 0);
+    let mut count = FrameCounts::default();
     for (f, d) in frames.iter().zip(&db) {
         if *d <= top - 25.0 {
             continue;
         }
-        loud += 1;
+        count.loud += 1;
         let mean = f.iter().sum::<f32>() / F as f32;
         let x: Vec<f32> = f.iter().map(|v| v - mean).collect();
         let energy: f32 = x.iter().map(|v| v * v).sum();
@@ -586,9 +607,13 @@ fn voiced_frames(audio: &[f32]) -> (usize, usize) {
         let best = LAGS
             .map(|k| x[..F - k].iter().zip(&x[k..]).map(|(a, b)| a * b).sum::<f32>())
             .fold(f32::MIN, f32::max);
-        voiced += (best / energy > 0.5) as usize;
+        count.voiced += (best / energy > 0.5) as usize;
+        // A large zero-crossing rate indicates broadband or high-frequency
+        // energy. Keep sibilants when most of the turn is also voiced.
+        let crossings = x.windows(2).filter(|v| v[0] * v[1] < 0.).count();
+        count.noisy += (crossings * 5 > F - 1) as usize;
     }
-    (voiced, loud)
+    count
 }
 
 fn level_db(x: &[f32]) -> f32 {
@@ -707,6 +732,30 @@ mod tests {
         assert!(!nf.is_speech(15_000, 15_500, seg(15_000, 15_500)));
         // 还没有足够的数据时不判断，一律保留
         assert!(NoiseFloor::default().is_speech(0, 500, &noise(0.5)));
+    }
+
+    #[test]
+    fn compact_short_turns_need_acoustic_support() {
+        let mut seed = 17u32;
+        let hiss: Vec<f32> = (0..SR / 2).map(|_| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed as f32 / u32::MAX as f32 - 0.5) * 0.5
+        }).collect();
+        assert!(!plausible_short_turn(&[], "Yes."));
+        assert!(!plausible_short_turn(&hiss, "是。"));
+        assert!(!plausible_short_turn(&hiss, "Yeah!"));
+        let speech: Vec<f32> = (0..SR / 3)
+            .map(|i| 0.03 * (i as f32 * 2. * std::f32::consts::PI * 180. / SR as f32).sin())
+            .collect();
+        assert!(plausible_short_turn(&speech, "好"));
+        // A fricative can precede a vowel in a one-word answer.
+        let reply = [hiss[..SR / 10].to_vec(), speech.clone()].concat();
+        assert!(plausible_short_turn(&reply, "是"));
+        let transient = [speech[..SR / 10].to_vec(), hiss.clone()].concat();
+        assert!(!plausible_short_turn(&transient, "Yes"));
+        // Sentences are handled by the existing noise-floor test.
+        assert!(plausible_short_turn(&hiss, "这个下周聊。"));
+        assert!(plausible_short_turn(&hiss.repeat(7), "等等"));
     }
 
     #[test]
