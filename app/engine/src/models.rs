@@ -269,7 +269,7 @@ pub fn ensure_model(
         if kind == AsrKind::Paraformer {
             prepare_paraformer(&paths.dir.join("download"), &paths.asr_dir(kind))?;
         } else if let Some((_, tar)) = archive(kind) {
-            extract_dir(&paths.dir.join(tar), &paths.asr_dir(kind))?;
+            extract_dir(&paths.dir.join(tar), paths, kind)?;
         }
     }
     if !paths.ready_for(kind) {
@@ -556,7 +556,11 @@ fn extract_punct(tar_bz2: &Path, dst: &Path) -> Result<(), String> {
 }
 
 /// 解压 sherpa-onnx 的模型包：去掉最外层目录，跳过示例音频和说明。先解到临时目录，完整了再改名。
-fn extract_dir(tar_bz2: &Path, dst: &Path) -> Result<(), String> {
+fn extract_dir(tar_bz2: &Path, paths: &ModelPaths, kind: AsrKind) -> Result<(), String> {
+    let dst = paths.asr_dir(kind);
+    // The compact package includes a Python demo and a separate BPE model.
+    // It has a fixed four-file layout, unlike models with runtime tokenizer assets.
+    let required = (kind == AsrKind::XAsrInt8).then(|| paths.asr_files(kind));
     let tmp = dst.with_extension("tmp");
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
@@ -569,6 +573,7 @@ fn extract_dir(tar_bz2: &Path, dst: &Path) -> Result<(), String> {
         let rel: PathBuf = path.components().skip(1).collect();
         let skip = rel.as_os_str().is_empty()
             || rel.starts_with("test_wavs")
+            || required.as_ref().is_some_and(|files| !files.contains(&dst.join(&rel)))
             || rel.extension().is_some_and(|e| e == "md")
             || rel.components().any(|c| matches!(c, std::path::Component::ParentDir));
         if skip || !entry.header().entry_type().is_file() {
@@ -578,13 +583,57 @@ fn extract_dir(tar_bz2: &Path, dst: &Path) -> Result<(), String> {
         fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
         entry.unpack(&out).map_err(|e| e.to_string())?;
     }
-    let _ = fs::remove_dir_all(dst);
+    if let Some(files) = required {
+        for file in files {
+            let rel = file.strip_prefix(&dst).map_err(|e| e.to_string())?;
+            if !tmp.join(rel).is_file() || tmp.join(rel).metadata().map_err(|e| e.to_string())?.len() == 0 {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(tr("模型包不完整，请重新下载", "The model archive is incomplete. Please download it again.").into());
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&dst);
     fs::rename(&tmp, dst).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_package_ignores_demos_and_checks_completeness_before_replacing_files() {
+        let paths = ModelPaths::new(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let kind = AsrKind::XAsrInt8;
+        let dir = paths.asr_dir(kind);
+        let archive = paths.dir.join("archive.tar.bz2");
+        fs::create_dir_all(&dir).unwrap();
+        let files = paths.asr_files(kind);
+        fs::write(&files[0], b"existing").unwrap();
+
+        let write_archive = |count: usize| {
+            let writer = bzip2::write::BzEncoder::new(File::create(&archive).unwrap(), bzip2::Compression::fast());
+            let mut builder = tar::Builder::new(writer);
+            let extras = [dir.join("demo.py"), dir.join("bpe.model"), dir.join("extra/tokens.txt")];
+            for file in files.iter().take(count).chain(extras.iter()) {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(4);
+                header.set_mode(0o600);
+                header.set_cksum();
+                let rel = Path::new("pkg").join(file.strip_prefix(&dir).unwrap());
+                builder.append_data(&mut header, rel, &b"data"[..]).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap();
+        };
+
+        write_archive(3);
+        assert!(extract_dir(&archive, &paths, kind).is_err());
+        assert_eq!(fs::read(&files[0]).unwrap(), b"existing");
+        write_archive(4);
+        extract_dir(&archive, &paths, kind).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+        assert!(paths.asr_ready(kind));
+        fs::remove_dir_all(&paths.dir).unwrap();
+    }
 
     #[test]
     fn compact_x_asr_is_separate_and_reuses_the_base_models() {
