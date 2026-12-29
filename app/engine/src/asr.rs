@@ -257,7 +257,8 @@ impl Engine {
             c.model_config.transducer.joiner = path_str(&dir.join(XASR_FILES[2]));
             c.model_config.tokens = path_str(&dir.join(XASR_FILES[3]));
             c.model_config.num_threads = threads;
-            c.decoding_method = Some("greedy_search".into());
+            c.decoding_method = Some("modified_beam_search".into());
+            c.max_active_paths = 4;
             Some(OnlineRecognizer::create(&c).ok_or(tr("识别模型加载失败", "Couldn't load the speech recognition model"))?)
         } else {
             None
