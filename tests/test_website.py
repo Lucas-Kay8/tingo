@@ -1,6 +1,7 @@
 """Offline checks for the static download pages published from docs/."""
 
 import csv
+import json
 import runpy
 from html.parser import HTMLParser
 from pathlib import Path
@@ -131,6 +132,60 @@ def test_mac_guide_has_static_answers_and_localized_links(lang, ext):
             assert target.is_file(), link
             assert (".en.html" in target.name) == (lang == "en") or url in page.alternates.values()
             assert not fragment or fragment in Page(target).ids, link
+
+
+class ExampleLines(HTMLParser):
+    """Read the static example without relying on search.js or a browser."""
+
+    def __init__(self, source):
+        super().__init__()
+        self.lines = []
+        self.inside = False
+        self.feed(source)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "ol":
+            self.inside = dict(attrs).get("id") == "lines"
+        if self.inside and tag == "li":
+            self.lines.append([])
+
+    def handle_data(self, data):
+        if self.inside and data.strip():
+            self.lines[-1].append(data.strip())
+
+    def handle_endtag(self, tag):
+        if tag == "ol":
+            self.inside = False
+
+
+@pytest.mark.parametrize("home,ext", [("index.html", ".html"), ("en.html", ".en.html")])
+def test_search_example_follows_the_bundled_transcript(home, ext):
+    path = DOCS / "guides" / ("search-recordings" + ext)
+    page = Page(path)
+    assert "guides/" + path.name in Page(DOCS / home).links
+    for name in ("free-meeting-notes", "speaker-diarization"):
+        assert path.name in Page(path.parent / (name + ext)).links
+    assert "search.js" in page.scripts and (path.parent / "search.js").is_file()
+    assert {"example", "steps", "missing", "lines", "keyword"} <= page.ids
+
+    demo = DOCS.parent / "src/tingo/sample/transcript.json"
+    data = json.loads(demo.read_text(encoding="utf-8"))
+    lines = ExampleLines(path.read_text(encoding="utf-8")).lines
+    for (stamp, speaker, text), row in zip(lines, data["sentences"], strict=True):
+        seconds = row["start_ms"] // 1000
+        assert stamp == f"{seconds // 60:02d}:{seconds % 60:02d}"
+        if ext == ".html":
+            assert speaker == data["speaker_names"][str(row["speaker"])]
+            assert text == row["text"]
+    for zh, en, stamps in [
+        ("验证码", "code", ["00:46", "00:56"]),
+        ("邮箱", "email", ["00:28", "01:25"]),
+        ("竞品", "competitor", ["01:16", "01:47"]),
+        ("四十秒", "sms code", ["00:46"]),
+    ]:
+        word = en if ext == ".en.html" else zh
+        assert [stamp for stamp, _, text in lines if word in text.lower()] == stamps
 
 
 class BenchmarkRows(HTMLParser):
