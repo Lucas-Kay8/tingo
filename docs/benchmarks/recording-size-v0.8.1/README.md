@@ -45,3 +45,7 @@ cargo run --release --locked --example measure
 ```
 
 The input is mono 16-bit PCM at 16 kHz. The three clips contain 1,920,000, 28,800,000 and 57,600,000 samples respectively. This measures the storage cost of encoding a fixed signal. It does not test microphone quality, speaker separation, transcription accuracy or live recording limits.
+
+## Reading the calculator
+
+The [Chinese](zh-320.png) and [English](en-320.png) mobile views show five one-hour meetings a week. Over four weeks the same schedule totals 1,200 minutes. At the target bitrates the final files would take about 432 MB on Mac and 864 MB on Windows.
