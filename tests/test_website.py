@@ -1,6 +1,7 @@
 """Offline checks for the static download pages published from docs/."""
 
 import csv
+import json
 import runpy
 from html.parser import HTMLParser
 from pathlib import Path
@@ -196,3 +197,87 @@ def test_trial_sheet_lists_the_tools_in_both_guides():
         assert "trial.csv" in Page(guide).links
         sources = guide.read_text(encoding="utf-8").split("</table>", 1)[0]
         assert all(name in sources for name in names)
+
+
+class VoiceMemoPage(Page):
+    def __init__(self, path):
+        self.clips = []
+        self.assets = set()
+        self.downloads = set()
+        super().__init__(path)
+
+    def handle_starttag(self, tag, attrs):
+        super().handle_starttag(tag, attrs)
+        a = dict(attrs)
+        if tag == "audio":
+            self.audio = a["src"]
+        if tag == "link" and a.get("rel") in {"stylesheet", "icon"}:
+            self.assets.add(a["href"])
+        if tag == "a" and "data-end" in a:
+            self.clips.append((a["href"], a["data-end"]))
+        if tag == "a" and "download" in a:
+            self.downloads.add(a["href"])
+
+
+@pytest.mark.parametrize("locale,subdir,ext", [("zh", "ios/", ".html"), ("en", "ios/en/", ".en.html")])
+def test_voice_memo_discovery_and_downloads(locale, subdir, ext):
+    guide = subdir + "voice-memos/"
+    page = VoiceMemoPage(DOCS / guide / "index.html")
+    help_page = Page(DOCS / subdir / "index.html")
+    assert "voice-memos/" in help_page.links
+    assert guide in Page(DOCS / ("index.html" if locale == "zh" else "en.html")).links
+    readme = DOCS.parent / ("README.zh-CN.md" if locale == "zh" else "README.md")
+    assert BASE + guide in Page(readme).links
+    for guide_name in ("offline-transcription", "free-meeting-notes", "interview-notes"):
+        source = Page(DOCS / "guides" / (guide_name + ext))
+        assert any(
+            urljoin(source.canonical[0], url) == BASE + guide and anchor in page.ids
+            for url, anchor in map(urldefrag, source.links)
+        )
+    for link in page.links | page.assets | page.scripts | {a["src"] for a in page.images}:
+        url, fragment = urldefrag(urljoin(BASE + guide, link))
+        if url.startswith(BASE):
+            target = DOCS / url.removeprefix(BASE)
+            if target.is_dir():
+                target /= "index.html"
+            assert target.is_file(), link
+            if target.suffix == ".html":
+                assert not fragment or fragment in Page(target).ids, link
+    assert {"import", "offline", "privacy", "sample", "transcript", "download"} <= page.ids
+    campaign = "pt=129748054&ct=ios-guides&mt=8"
+    assert f"https://apps.apple.com/app/apple-store/id6831226378?{campaign}" in page.links
+    assert page.meta["apple-itunes-app"] == f"app-id=6831226378, affiliate-data={campaign}"
+    image = f"ios/voice-memos-{locale}.png"
+    assert page.meta["og:image"] == page.meta["twitter:image"] == BASE + image
+    with (DOCS / image).open("rb") as f:
+        header = f.read(24)
+    assert header.startswith(b"\x89PNG\r\n\x1a\n") and unpack(">II", header[16:24]) == (1200, 630)
+
+
+@pytest.mark.parametrize("subdir,language", [("ios/", "zh-Hans"), ("ios/en/", "en")])
+def test_voice_memo_claims_and_audio_match_the_sample(subdir, language):
+    path = DOCS / subdir / "voice-memos" / "index.html"
+    page = VoiceMemoPage(path)
+    html = path.read_text(encoding="utf-8")
+    data = json.loads(html.split('<script type="application/ld+json">')[1].split("</script>")[0])
+    assert data["inLanguage"] == language
+    assert data["url"] == page.meta["og:url"] == page.canonical[0]
+    assert data["description"] == page.meta["description"] == page.meta["og:description"]
+    assert data["about"]["@id"] == BASE + "ios/#mobile"
+    assert data["about"]["downloadUrl"] in Page(DOCS / subdir / "index.html").links
+    assert data["citation"] in page.links
+    assert data["associatedMedia"]["contentUrl"] == urljoin(data["url"], page.audio) == BASE + "guides/sample.m4a"
+    assert page.audio in page.downloads
+    sample = DOCS.parent / "src/tingo/sample"
+    transcript = json.loads((sample / "transcript.json").read_text(encoding="utf-8"))
+    assert (DOCS / "guides/sample.m4a").read_bytes() == (sample / transcript["source"]).read_bytes()
+    timings = {(line["start_ms"], line["end_ms"]) for line in transcript["sentences"]}
+    assert len(set(page.clips)) == 3
+    for link, end in page.clips:
+        audio, time = urldefrag(link)
+        assert audio == page.audio and time.startswith("t=")
+        start = float(time.removeprefix("t="))
+        assert (round(start * 1000), round(float(end) * 1000)) in timings
+        assert f"{int(start) // 60:02}:{int(start) % 60:02} · " in html
+    if language == "zh-Hans":
+        assert all(line["text"] in html for line in transcript["sentences"])
