@@ -48,6 +48,7 @@
   }
 }
 </script>
+<script defer src="search.js"></script>
 </head>
 <body>
 <nav>
@@ -63,6 +64,12 @@
 <section id="example" class="demo">
 <h2>Why did signups drop?</h2>
 <p>Try this two-minute fictional meeting. Search “code” for the delay or “email” to find out who owns the fix.</p>
+<div id="controls" hidden>
+<label for="keyword" class="small">Search this English translation in your browser</label>
+<input id="keyword" type="search" aria-controls="lines" value="code" autocomplete="off" autocapitalize="off" spellcheck="false">
+<div class="choices"><button value="code">code</button><button value="email">email</button><button value="competitor">competitor</button><button value="">Show all</button></div>
+<p id="count" class="small" role="status"></p>
+</div>
 <details id="all">
 <summary>Read the 21 lines in English</summary>
 <ol id="lines">
