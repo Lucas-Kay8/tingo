@@ -273,6 +273,26 @@ def test_comparison_reproduces_transcript_results():
         assert page.results == expected, filename
 
 
+def test_storage_examples_match_the_measurement_and_target_bitrates():
+    csv_path = "benchmarks/recording-size-v0.8.1/mac.csv"
+    with (DOCS / csv_path).open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    hour = next(row for row in rows if int(row["minutes"]) == 60)
+    bitrate = int(hour["target_bits_per_second"])
+    assert int(hour["nominal_bytes"]) == bitrate * 3600 // 8
+    measured = int(hour["measured_m4a_bytes"]) / 1_000_000
+    minutes = 4 * 5 * 60
+    for filename in ("free-meeting-notes.html", "free-meeting-notes.en.html"):
+        path = DOCS / "guides" / filename
+        guide = path.read_text(encoding="utf-8")
+        assert f"../{csv_path}" in Page(path).links
+        assert f"{measured:.2f} MB" in guide
+        assert f'id="total">{minutes:,}<' in guide
+        for platform, bps in [("mac", bitrate), ("windows", 96_000)]:
+            megabytes = minutes * 60 * bps / 8_000_000
+            assert f'id="{platform}-size">{megabytes:g} MB<' in guide
+
+
 def test_trial_sheet_lists_the_tools_in_both_guides():
     with (DOCS / "guides/trial.csv").open(encoding="utf-8-sig", newline="") as stream:
         header, *tools = csv.reader(stream)
