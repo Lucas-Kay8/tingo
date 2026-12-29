@@ -1,8 +1,8 @@
 //! 识别引擎：sherpa-onnx 运行识别模型 + Silero VAD + CT-Transformer 标点 + CAM++ 声纹。
 //! 默认使用中英双语 X-ASR zh-en。其他引擎见 [`AsrKind`]。
 //!
-//! 这条路线的选型依据见 spike/sherpa/RESULTS.md。识别结果没有逐字时间戳，
-//! 所以按 VAD 切出的语音段识别、每段提一个声纹，说话人以语音段为单位判断。
+//! 按检测到的语音段识别，用滑动小窗提取声纹。X-ASR 另外保留自然停顿的时间，
+//! 方便在长段落里确认说话人交接的位置。
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -17,6 +17,7 @@ use sherpa_onnx::{
 use crate::i18n::tr;
 
 mod hotwords;
+mod timing;
 
 pub const SR: usize = 16000;
 
@@ -209,6 +210,9 @@ pub struct Segment {
     pub text: String,
     /// 声纹：段内每 1.5 秒一个小窗（滑动 0.75 秒），和 FunASR 的做法一致；太短提不出时为空
     pub embeddings: Vec<Vec<f32>>,
+    /// Pause or punctuation boundaries as (relative ms, UTF-8 byte offset).
+    /// Only held while grouping speakers. Never serialized with meetings.
+    pub turn_breaks: Vec<(u64, usize)>,
 }
 
 pub struct Engine {
@@ -418,7 +422,10 @@ impl Engine {
                 let a = ((s.start * SR as f64) as usize).min(samples.len());
                 let b = ((s.end * SR as f64) as usize).min(samples.len());
                 Segment { start_ms: offset_ms + (s.start * 1000.0) as u64, end_ms: offset_ms + (s.end * 1000.0) as u64,
-                    text: s.text, embeddings: windows(b-a).filter_map(|(x,y)| self.embed(&samples[a+x..a+y])).collect() }
+                    text: s.text,
+                    embeddings: windows(b-a).filter_map(|(x,y)| self.embed(&samples[a+x..a+y])).collect(),
+                    turn_breaks: Vec::new(),
+                }
             }).collect());
         }
         if self.rec.is_none() && self.online.is_none() {
@@ -438,7 +445,7 @@ impl Engine {
         let mut recognize = |at: usize, audio: &[f32]| {
             let start = offset_ms + at as u64 * 1000 / SR as u64;
             let end = start + audio.len() as u64 * 1000 / SR as u64;
-            let raw = self.decode(audio);
+            let (raw, turn_breaks) = self.decode(audio);
             let raw = raw.trim();
             if !raw.is_empty() {
                 if self.kind == AsrKind::XAsrInt8 && !crate::audio::plausible_short_turn(audio, raw) {
@@ -456,6 +463,7 @@ impl Engine {
                     end_ms: end,
                     text,
                     embeddings,
+                    turn_breaks,
                 });
             }
         };
@@ -480,7 +488,7 @@ impl Engine {
     }
 
     /// 识别一段（VAD 切出的一句话）
-    fn decode(&self, audio: &[f32]) -> String {
+    fn decode(&self, audio: &[f32]) -> (String, Vec<(u64, usize)>) {
         if let Some(rec) = &self.online {
             let stream = rec.create_stream();
             stream.accept_waveform(SR as i32, audio);
@@ -490,14 +498,20 @@ impl Engine {
             while rec.is_ready(&stream) {
                 rec.decode(&stream);
             }
-            return tidy_cjk_spaces(&rec.get_result(&stream).map(|r| r.text).unwrap_or_default());
+            return rec.get_result(&stream)
+                .map(|r| timing::decoded(&r.text, &r.tokens, r.timestamps.as_deref(), audio.len()))
+                .unwrap_or_default();
         }
-        let Some(rec) = &self.rec else { return String::new() };
+        let Some(rec) = &self.rec else { return Default::default() };
         let stream = rec.create_stream();
         stream.accept_waveform(SR as i32, audio);
         rec.decode(&stream);
-        let text = stream.get_result().map(|r| r.text).unwrap_or_default();
-        if self.kind.is_x_asr() { tidy_cjk_spaces(&text) } else { text }
+        let Some(r) = stream.get_result() else { return Default::default() };
+        if self.kind.is_x_asr() {
+            timing::decoded(&r.text, &r.tokens, r.timestamps.as_deref(), audio.len())
+        } else {
+            (r.text, Vec::new())
+        }
     }
 
     pub(crate) fn voice_vector(&self, audio: &[f32]) -> Option<Vec<f32>> {

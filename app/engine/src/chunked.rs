@@ -627,7 +627,7 @@ mod live_tests {
         let mut c = Chunker::default();
         c.feed(&audio);
         let keep = |text: &str, start_ms: u64, len: u64, chunk: &[f32]| {
-            let line = Segment { text: text.into(), start_ms, end_ms: start_ms + len, embeddings: vec![] };
+            let line = Segment { text: text.into(), start_ms, end_ms: start_ms + len, embeddings: vec![], turn_breaks: vec![] };
             !c.drop_noise(vec![line], chunk, 3000).is_empty()
         };
         let chunk = &audio[3 * SR..8 * SR];
@@ -655,7 +655,7 @@ mod live_tests {
     }
 
     fn seg(ms: u64, embeddings: Vec<Vec<f32>>) -> Segment {
-        Segment { start_ms: 0, end_ms: ms, text: String::new(), embeddings }
+        Segment { start_ms: 0, end_ms: ms, text: String::new(), embeddings, turn_breaks: vec![] }
     }
 
     #[test]
