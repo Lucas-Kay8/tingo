@@ -269,7 +269,15 @@ pub fn ensure_model(
         if kind == AsrKind::Paraformer {
             prepare_paraformer(&paths.dir.join("download"), &paths.asr_dir(kind))?;
         } else if let Some((_, tar)) = archive(kind) {
-            extract_dir(&paths.dir.join(tar), paths, kind)?;
+            let package = paths.dir.join(tar);
+            extract_dir(&package, paths, kind).inspect_err(|_| {
+                if kind == AsrKind::XAsrInt8 {
+                    // The download marker otherwise makes every retry reuse the rejected archive.
+                    let _ = fs::remove_file(ok_marker(&package));
+                    let _ = fs::remove_file(&package);
+                    let _ = fs::remove_dir_all(paths.asr_dir(kind).with_extension("tmp"));
+                }
+            })?;
         }
     }
     if !paths.ready_for(kind) {
@@ -599,6 +607,32 @@ fn extract_dir(tar_bz2: &Path, paths: &ModelPaths, kind: AsrKind) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_install_allows_a_fresh_download_after_a_bad_archive() {
+        let paths = ModelPaths::new(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let kind = AsrKind::XAsrInt8;
+        for file in paths.required_files(AsrKind::XAsr) {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"installed").unwrap();
+        }
+        paths.set_active(AsrKind::XAsr).unwrap();
+        let list = pending(&paths, kind, Source::Github);
+        assert_eq!(list.len(), 1);
+        let package = paths.dir.join(list[0].to);
+        fs::create_dir_all(package.parent().unwrap()).unwrap();
+        fs::write(&package, b"broken archive").unwrap();
+        let marker = ok_marker(&package);
+        File::create(&marker).unwrap();
+
+        assert!(ensure_model(&paths, kind, Source::Github, |_, _| {}).is_err());
+        assert!(!marker.exists(), "retry must not skip the download");
+        assert!(!package.exists());
+        assert!(!paths.asr_dir(kind).with_extension("tmp").exists());
+        assert_eq!(paths.active(), AsrKind::XAsr);
+        assert!(paths.ready() && !paths.ready_for(kind));
+        fs::remove_dir_all(paths.dir).unwrap();
+    }
 
     #[test]
     fn compact_package_ignores_demos_and_checks_completeness_before_replacing_files() {
