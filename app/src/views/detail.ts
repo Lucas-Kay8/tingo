@@ -756,13 +756,14 @@ async function requestPush(origin: PushOrigin, edit?: { text: string; destinatio
   const path = meetingPath(id, edit ? "/push/edit" : "/push");
   pendingPush = origin;
   updatePushStatus();
-  uncertainPushes.delete(key);
+  // A retry that is refused (or only returns a preview) cannot settle earlier unknown delivery.
   try {
     const query = params.toString();
     const result = await api<PushResult>(path + (query ? "?" + query : ""), {
       method: "POST", json: edit, retry: false, redirect: "error",
     });
     if (result?.ok === true && typeof result.message === "string" && result.message.trim()) {
+      uncertainPushes.delete(key);
       toast(`${label} · ${result.message}`);
       return result;
     }
@@ -836,7 +837,7 @@ async function sendOriginal(origin: PushOrigin, dialog?: HTMLElement): Promise<v
 
 function editWecom(origin: PushOrigin, draft: WecomDraft, recoveredText?: string): void {
   const { version, label } = origin;
-  const recovering = recoveredText !== undefined;
+  const recovering = recoveredText !== undefined || uncertainPushes.has(origin.key);
   openDialog({
     title: recovering ? t("企业微信消息", "WeCom message") : t("企业微信消息过长，尚未推送", "WeCom message too long to send"),
     description: label + " · " + t("请缩短消息后再推送。编辑不会修改原纪要。", "Shorten the message before sending. Your saved minutes will stay unchanged."),
@@ -873,7 +874,7 @@ function editWecom(origin: PushOrigin, draft: WecomDraft, recoveredText?: string
   discard.onclick = () => {
     if (pendingPush) return;
     uncertainEdits.delete(origin.key);
-    uncertainPushes.delete(origin.key);
+    // Discarding text does not confirm that an earlier push was never delivered.
     if (version) void showMinutesHistory(version);
     else closeModal();
   };
@@ -902,13 +903,12 @@ function editWecom(origin: PushOrigin, draft: WecomDraft, recoveredText?: string
     } catch (e) {
       if (uncertainPushes.has(origin.key)) {
         uncertainEdits.set(origin.key, { draft, text: text.value });
-      } else if (uncertainEdits.has(origin.key)) {
-        // A definite rejection of this retry does not settle the earlier uncertain send.
-        uncertainPushes.add(origin.key);
       }
       text.disabled = cancel.disabled = discard.disabled = false;
       if (summary) summary.disabled = false;
-      error.textContent = errorMessage(e);
+      const message = errorMessage(e);
+      error.textContent = uncertainPushes.has(origin.key) && message !== deliveryWarning()
+        ? `${message} ${deliveryWarning()}` : message;
       error.hidden = false;
       check.hidden = !uncertainPushes.has(origin.key);
       discard.hidden = !uncertainEdits.has(origin.key);
