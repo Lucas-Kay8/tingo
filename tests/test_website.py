@@ -27,6 +27,8 @@ class Page(HTMLParser):
         self.installers = []
         self.scripts = set()
         self.images = []
+        self.structured = []
+        self.is_json = False
         self.feed(path.read_text(encoding="utf-8"))
         self.close()
 
@@ -46,8 +48,19 @@ class Page(HTMLParser):
                 self.installers.append((a["data-installer"], a["href"]))
         if tag == "img" and "src" in a:
             self.images.append(a)
-        if tag == "script" and "src" in a:
-            self.scripts.add(a["src"])
+        if tag == "script":
+            self.is_json = a.get("type") == "application/ld+json"
+            if "src" in a:
+                self.scripts.add(a["src"])
+
+    def handle_data(self, data):
+        if self.is_json:
+            obj = json.loads(data)
+            self.structured.extend(obj if isinstance(obj, list) else [obj])
+
+    def handle_endtag(self, tag):
+        if tag == "script":
+            self.is_json = False
 
 
 def test_desktop_share_cards_match_language_and_png_size():
@@ -81,6 +94,26 @@ def test_sitemap_matches_pages_and_language_links():
         assert page.alternates == languages[url], path
         for alternate in page.alternates.values():
             assert languages[alternate] == languages[url], path
+
+
+@pytest.mark.parametrize("home,ext", [("index.html", ".html"), ("en.html", ".en.html")])
+def test_homepage_links_and_desktop_facts(home, ext):
+    page = Page(DOCS / home)
+    assert {"desktop", "guides", "faq", "download"} <= page.ids
+    assert {"#guides", "#faq", "guides/free-meeting-notes" + ext} <= page.links
+    guide = "guides/mac-meeting-notes" + ext
+    assert guide + "#check" in page.links
+    assert "check" in Page(DOCS / guide).ids
+
+    app, faq = page.structured
+    assert app["@type"] == "SoftwareApplication" and app["@id"] == BASE + "#desktop"
+    assert app["description"] == page.meta["description"] == page.meta["og:description"]
+    assert app["url"] == page.canonical[0] == page.meta["og:url"]
+    assert faq["@type"] == "FAQPage"
+    source = (DOCS / home).read_text(encoding="utf-8")
+    for question in faq["mainEntity"]:
+        assert f"<summary>{question['name']}</summary>" in source
+        assert f"<p>{question['acceptedAnswer']['text']}</p>" in source
 
 
 @pytest.mark.parametrize("home,guide", [("index.html", "guides/install.html"), ("en.html", "guides/install.en.html")])
@@ -134,6 +167,60 @@ def test_mac_guide_has_static_answers_and_localized_links(lang, ext):
             assert not fragment or fragment in Page(target).ids, link
 
 
+class ExampleLines(HTMLParser):
+    """Read the static example without relying on search.js or a browser."""
+
+    def __init__(self, source):
+        super().__init__()
+        self.lines = []
+        self.inside = False
+        self.feed(source)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "ol":
+            self.inside = dict(attrs).get("id") == "lines"
+        if self.inside and tag == "li":
+            self.lines.append([])
+
+    def handle_data(self, data):
+        if self.inside and data.strip():
+            self.lines[-1].append(data.strip())
+
+    def handle_endtag(self, tag):
+        if tag == "ol":
+            self.inside = False
+
+
+@pytest.mark.parametrize("home,ext", [("index.html", ".html"), ("en.html", ".en.html")])
+def test_search_example_follows_the_bundled_transcript(home, ext):
+    path = DOCS / "guides" / ("search-recordings" + ext)
+    page = Page(path)
+    assert "guides/" + path.name in Page(DOCS / home).links
+    for name in ("free-meeting-notes", "speaker-diarization"):
+        assert path.name in Page(path.parent / (name + ext)).links
+    assert "search.js" in page.scripts and (path.parent / "search.js").is_file()
+    assert {"example", "steps", "missing", "lines", "keyword"} <= page.ids
+
+    demo = DOCS.parent / "src/tingo/sample/transcript.json"
+    data = json.loads(demo.read_text(encoding="utf-8"))
+    lines = ExampleLines(path.read_text(encoding="utf-8")).lines
+    for (stamp, speaker, text), row in zip(lines, data["sentences"], strict=True):
+        seconds = row["start_ms"] // 1000
+        assert stamp == f"{seconds // 60:02d}:{seconds % 60:02d}"
+        if ext == ".html":
+            assert speaker == data["speaker_names"][str(row["speaker"])]
+            assert text == row["text"]
+    for zh, en, stamps in [
+        ("验证码", "code", ["00:46", "00:56"]),
+        ("邮箱", "email", ["00:28", "01:25"]),
+        ("竞品", "competitor", ["01:16", "01:47"]),
+        ("四十秒", "sms code", ["00:46"]),
+    ]:
+        word = en if ext == ".en.html" else zh
+        assert [stamp for stamp, _, text in lines if word in text.lower()] == stamps
+
+
 class BenchmarkRows(HTMLParser):
     """Collect visible cells by transcript link, independent of language and row order."""
 
@@ -184,6 +271,26 @@ def test_comparison_reproduces_transcript_results():
         page.feed((DOCS / "guides" / filename).read_text(encoding="utf-8"))
         page.close()
         assert page.results == expected, filename
+
+
+def test_storage_examples_match_the_measurement_and_target_bitrates():
+    csv_path = "benchmarks/recording-size-v0.8.1/mac.csv"
+    with (DOCS / csv_path).open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    hour = next(row for row in rows if int(row["minutes"]) == 60)
+    bitrate = int(hour["target_bits_per_second"])
+    assert int(hour["nominal_bytes"]) == bitrate * 3600 // 8
+    measured = int(hour["measured_m4a_bytes"]) / 1_000_000
+    minutes = 4 * 5 * 60
+    for filename in ("free-meeting-notes.html", "free-meeting-notes.en.html"):
+        path = DOCS / "guides" / filename
+        guide = path.read_text(encoding="utf-8")
+        assert f"../{csv_path}" in Page(path).links
+        assert f"{measured:.2f} MB" in guide
+        assert f'id="total">{minutes:,}<' in guide
+        for platform, bps in [("mac", bitrate), ("windows", 96_000)]:
+            megabytes = minutes * 60 * bps / 8_000_000
+            assert f'id="{platform}-size">{megabytes:g} MB<' in guide
 
 
 def test_trial_sheet_lists_the_tools_in_both_guides():
