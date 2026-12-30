@@ -96,6 +96,16 @@ def test_sitemap_matches_pages_and_language_links():
             assert languages[alternate] == languages[url], path
 
 
+def test_ios_text_sitemap_tracks_canonical_pages():
+    """Keep the iOS-only Search Console report in sync with the full sitemap."""
+    records = ElementTree.parse(DOCS / "sitemap.xml").getroot()
+    urls = [entry.findtext("{*}loc") for entry in records]
+    expected = {url for url in urls if url.startswith(BASE + "ios/")}
+    actual = (DOCS / "ios" / "sitemap.txt").read_text(encoding="utf-8").splitlines()
+    assert expected and set(actual) == expected
+    assert len(actual) == len(expected)
+
+
 @pytest.mark.parametrize("home,ext", [("index.html", ".html"), ("en.html", ".en.html")])
 def test_homepage_links_and_desktop_facts(home, ext):
     page = Page(DOCS / home)
