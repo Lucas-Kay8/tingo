@@ -154,13 +154,29 @@ fn source_markdown(minutes: &str) -> String {
 }
 
 pub(crate) fn wecom_summary(minutes: &str) -> String {
-    let line = crate::meetings::one_liner(&source_markdown(minutes));
-    let rest = line.trim_start_matches('#');
-    let heading = (1..=6).contains(&(line.len() - rest.len())) && (rest.is_empty() || rest.starts_with([' ', '\t']));
-    if heading || line.len() > WECOM_LIMIT || ["```", "~~~", "|"].iter().any(|p| line.starts_with(*p)) {
-        return String::new();
+    let source = source_markdown(minutes);
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        if !matches!(line.trim(), "## 一句话总结" | "## Summary") {
+            continue;
+        }
+        let mut section = Vec::new();
+        for text in lines {
+            let stripped = text.trim();
+            let rest = stripped.trim_start_matches('#');
+            let heading = (1..=6).contains(&(stripped.len() - rest.len()))
+                && (rest.is_empty() || rest.starts_with([' ', '\t']));
+            if heading { break; }
+            if ["```", "~~~", "|"].iter().any(|p| stripped.starts_with(*p)) {
+                return String::new();
+            }
+            section.push(text);
+        }
+        let summary = section.join("\n");
+        let summary = summary.trim();
+        return if summary.len() <= WECOM_LIMIT { summary.to_owned() } else { String::new() };
     }
-    line
+    String::new()
 }
 
 /// 只校验最终消息，不再转换用户编辑过的 Markdown。
@@ -395,6 +411,14 @@ mod tests {
         assert_eq!(wecom_summary("## 一句话总结\n发布 2.10"), "发布 2.10");
         assert_eq!(wecom_summary("## Summary\n\n## Actions"), "");
         assert_eq!(wecom_summary("## Summary\n```terms\n{}\n```"), "");
+    }
+
+    #[test]
+    fn wecom_summary_retains_complete_multiline_section() {
+        assert_eq!(wecom_summary("## Summary\nFirst line.\nSecond line.\n\n## Actions\nDo it"), "First line.\nSecond line.");
+        assert_eq!(wecom_summary("## Summary\nFirst\n\nSecond\n## Actions"), "First\n\nSecond");
+        assert!(wecom_summary(&format!("## Summary\nFirst\n{}", "字".repeat(1400))).is_empty());
+        assert!(wecom_summary("## Summary\nFirst\n| A |").is_empty());
     }
 
     #[test]

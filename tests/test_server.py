@@ -1150,7 +1150,7 @@ def test_wecom_history_edit_and_destination(client, root, monkeypatch):
 
     monkeypatch.setattr(httpx, "post", post)
     base = f"/api/meetings/{MID}"
-    old = "## 一句话总结\n发布 2026.12\n\n|事项|数量|\n|---|---|\n|测试|42|\n\n" + "字" * 1400
+    old = "## 一句话总结\n发布 2026.12\n\n## 待办\n|事项|数量|\n|---|---|\n|测试|42|\n\n" + "字" * 1400
     (root / MID / "纪要.md").write_text(old + "\n```terms\n{}\n```")
     client.put(base + "/minutes", json={"text": "新版"})
     version = client.get(base + "/minutes/history").json()["versions"][0]["id"]
@@ -1160,7 +1160,7 @@ def test_wecom_history_edit_and_destination(client, root, monkeypatch):
     response = client.post(path + "&offer_edit=true")
     assert "fake-" not in response.text
     draft = response.json()["wecom"]
-    assert draft["text"] == "## 一句话总结\n发布 2026.12\n\n- 测试（数量：42）\n\n" + "字" * 1400
+    assert draft["text"] == "## 一句话总结\n发布 2026.12\n\n## 待办\n- 测试（数量：42）\n\n" + "字" * 1400
     assert draft["summary"] == "发布 2026.12" and draft["limit"] == 4000
     edit = {"destination": draft["destination"], "text": "\n| keep 001.20 |\r\n\n字😀\n\n"}
     path = base + f"/push/edit?version={version}"
@@ -1236,7 +1236,7 @@ def test_wecom_history_crlf(client, root, monkeypatch):
     monkeypatch.setattr("tingo.push.post", lambda url, body: sent.append(body))
     history = root / MID / "minutes-history"
     history.mkdir()
-    md = "# Title\n```terms\n{}\n```\n## Summary\n#47 is fixed\n" + "x" * 4010
+    md = "# Title\n```terms\n{}\n```\n## Summary\n#47 is fixed\n## Details\n" + "x" * 4010
     for sep in ("\n", "\r\n"):
         (history / "1.json").write_text(json.dumps({"text": md.replace("\n", sep)}))
         result = client.post(f"/api/meetings/{MID}/push?version=1&offer_edit=true").json()

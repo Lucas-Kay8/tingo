@@ -211,3 +211,12 @@ def test_push_crlf_and_issue_number():
     md = "# Test\n```terms\n{}\n```\n## Summary\n#47 is fixed"
     assert build_request(WECOM, md.replace("\n", "\r\n")) == build_request(WECOM, md)
     assert wecom_summary(md) == "#47 is fixed"
+
+
+def test_wecom_summary_retains_complete_multiline_section():
+    from tingo.push import wecom_summary
+
+    assert wecom_summary("## Summary\nFirst line.\nSecond line.\n\n## Actions\nDo it") == "First line.\nSecond line."
+    assert wecom_summary("## Summary\nFirst\n\nSecond\n## Actions") == "First\n\nSecond"
+    assert not wecom_summary("## Summary\nFirst\n" + "字" * 1400)
+    assert not wecom_summary("## Summary\nFirst\n| A |")

@@ -231,6 +231,57 @@ class PushUI(unittest.TestCase):
         next_retry.fulfill(json=SUCCESS)
         expect(self.q("#modal")).to_be_hidden()
 
+    def test_first_edit_conflict_retains_draft(self):
+        self.editor()
+        retry = self.submit("#pushSend")
+        retry.fulfill(status=409, json={"detail": "Bot changed"})
+        expect(self.q("#pushError")).to_contain_text("Bot changed")
+        expect(self.q("#pushSend")).to_be_disabled()
+        self.q("#pushCancel").click()
+        self.q("#aPush").click()
+        expect(self.q("#pushText")).to_have_value("my edit")
+        expect(self.q("#pushError")).to_contain_text("Bot changed")
+        expect(self.q("#pushSend")).to_be_disabled()
+        expect(self.q("#pushCopy")).to_be_visible()
+        self.assertEqual(len(self.calls), 2)
+        self.q("#pushChecked").check()
+        next_retry = self.submit("#pushSend")
+        self.assertEqual(next_retry.request.post_data_json, retry.request.post_data_json)
+        next_retry.fulfill(json=SUCCESS)
+        expect(self.q("#modal")).to_be_hidden()
+
+    def test_history_editor_cannot_send_on_different_meeting(self):
+        self.q("#aHistory").click()
+        self.submit("#historyPush").fulfill(json=PREVIEW)
+        self.q("#pushText").fill("Alpha edit")
+        # Hash changes before asynchronous route rendering, so exercise that race.
+        self.page.evaluate("() => { location.hash = '#/m/Beta'; document.querySelector('#pushSend').click() }")
+        expect(self.q(".detail-head h1")).to_contain_text("Beta")
+        expect(self.q("#modal")).to_be_hidden()
+        self.assertEqual(len(self.calls), 1)
+        expect(self.q("#historyPush")).to_be_hidden()
+
+    def test_stale_history_or_current_share_does_not_dispatch(self):
+        self.q("#aHistory").click()
+        self.q("#historyPush").wait_for()
+        self.page.evaluate("() => { location.hash = '#/m/Beta'; document.querySelector('#historyPush').click() }")
+        expect(self.q(".detail-head h1")).to_contain_text("Beta")
+        expect(self.q("#modal")).to_be_hidden()
+        self.assertEqual(len(self.calls), 0)
+        self.page.evaluate("() => { location.hash = '#/m/Alpha'; document.querySelector('#aPush').click() }")
+        expect(self.q(".detail-head h1")).to_contain_text("Alpha")
+        self.assertEqual(len(self.calls), 0)
+
+    def test_history_editor_cancel_cannot_open_other_meeting_history(self):
+        self.q("#aHistory").click()
+        self.submit("#historyPush").fulfill(json=PREVIEW)
+        self.q("#pushText").fill("Alpha edit")
+        self.page.evaluate("() => { location.hash = '#/m/Beta'; document.querySelector('#pushCancel').click() }")
+        expect(self.q(".detail-head h1")).to_contain_text("Beta")
+        expect(self.q("#modal")).to_be_hidden()
+        self.assertEqual(len(self.calls), 1)
+        expect(self.q("#historyPush")).to_be_hidden()
+
     def test_original_retry_preview_retains_confirmation(self):
         self.submit().abort()
         expect(self.q("#toast.show.error")).to_contain_text("may already")

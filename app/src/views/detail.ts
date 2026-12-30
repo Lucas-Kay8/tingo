@@ -200,7 +200,7 @@ export async function renderDetail(id: string, keepTab = false, at?: number): Pr
     const el = $maybe(sel);
     if (el) el.onclick = fn;
   };
-  on("#aPush", pushMinutes);
+  on("#aPush", () => void shareMinutes(d));
   updatePushStatus();
   bindMoreMenu(d);
   $$<HTMLAnchorElement>(".meta .tag-chip[data-tag]").forEach(
@@ -723,8 +723,9 @@ type PushResult = { ok: true; message: string } | { ok: false; wecom: WecomDraft
 type PushOrigin = { id: string; version?: string; label: string; key: string };
 let pendingPush: PushOrigin | undefined;
 const uncertainPushes = new Set<string>();
-// An uncertain edited send must never fall back to sending the original minutes.
-const uncertainEdits = new Map<string, { draft: WecomDraft; text: string }>();
+// A failed edited send must never fall back to sending the original minutes.
+type RetainedEdit = { draft: WecomDraft; text: string; message: string; conflict: boolean };
+const retainedEdits = new Map<string, RetainedEdit>();
 
 function deliveryWarning(): string {
   return t("无法确认推送结果，消息可能已送达。请先查看群聊，避免重复推送。",
@@ -779,18 +780,18 @@ async function requestPush(origin: PushOrigin, edit?: { text: string; destinatio
   }
 }
 
-function pushMinutes(): void {
-  if (S.detail) void shareMinutes(S.detail);
-}
-
 async function shareMinutes(d: MeetingDetail, selected?: { id: string; saved_at: number }, history?: HTMLElement): Promise<void> {
+  if (!isCurrentMeeting(d.id)) {
+    if (history) closeModal();
+    return;
+  }
   if (pendingPush) return toast(pendingMessage());
   const version = selected?.id;
   const when = selected ? new Date(selected.saved_at).toLocaleString() : t("当前版本", "Current version");
   const origin = { id: d.id, version, label: `${d.title || d.id} · ${when}`, key: JSON.stringify([d.id, version]) };
-  const previousEdit = uncertainEdits.get(origin.key);
+  const previousEdit = retainedEdits.get(origin.key);
   if (previousEdit) {
-    editWecom(origin, previousEdit.draft, previousEdit.text);
+    editWecom(origin, previousEdit.draft, previousEdit);
     return;
   }
   if (uncertainPushes.has(origin.key)) {
@@ -835,9 +836,10 @@ async function sendOriginal(origin: PushOrigin, dialog?: HTMLElement): Promise<v
   }
 }
 
-function editWecom(origin: PushOrigin, draft: WecomDraft, recoveredText?: string): void {
-  const { version, label } = origin;
-  const recovering = recoveredText !== undefined || uncertainPushes.has(origin.key);
+function editWecom(origin: PushOrigin, draft: WecomDraft, recovered?: RetainedEdit): void {
+  const { id, version, label } = origin;
+  const recovering = !!recovered || uncertainPushes.has(origin.key);
+  let conflict = recovered?.conflict ?? false;
   openDialog({
     title: recovering ? t("企业微信消息", "WeCom message") : t("企业微信消息过长，尚未推送", "WeCom message too long to send"),
     description: label + " · " + t("请缩短消息后再推送。编辑不会修改原纪要。", "Shorten the message before sending. Your saved minutes will stay unchanged."),
@@ -845,7 +847,8 @@ function editWecom(origin: PushOrigin, draft: WecomDraft, recoveredText?: string
       <p class="test-msg" id="pushBytes" role="status"></p>
       ${draft.summary ? `<button class="btn" id="pushSummary">${t("使用一句话总结", "Use existing summary")}</button>` : ""}
       <p class="test-msg bad" id="pushError" role="alert" hidden></p>
-      <label id="pushCheck" hidden><input type="checkbox" id="pushChecked"> ${t("我已查看群聊，确认需要重试", "I checked the group and want to retry")}</label>
+      <label id="pushCheck" hidden><input type="checkbox" id="pushChecked"> <span id="pushCheckLabel"></span></label>
+      <button class="btn" id="pushCopy" hidden>${t("选择编辑稿以便复制", "Select edit to copy")}</button>
       <button class="btn" id="pushDiscard" hidden>${t("放弃编辑草稿，下次重新分享原纪要", "Discard the edit; start a new share next time")}</button>`,
     actions: `<button class="btn" id="pushCancel">${t("取消", "Cancel")}</button>
       <button class="btn primary" id="pushSend">${ICON.send}${t("推送到企业微信", "Send to WeCom")}</button>`,
@@ -856,6 +859,8 @@ function editWecom(origin: PushOrigin, draft: WecomDraft, recoveredText?: string
   const check = $("#pushCheck");
   const checked = $<HTMLInputElement>("#pushChecked");
   const discard = $<HTMLButtonElement>("#pushDiscard");
+  const copy = $<HTMLButtonElement>("#pushCopy");
+  const checkLabel = $("#pushCheckLabel");
   const send = $<HTMLButtonElement>("#pushSend");
   const cancel = $<HTMLButtonElement>("#pushCancel");
   const summary = $maybe<HTMLButtonElement>("#pushSummary");
@@ -866,17 +871,36 @@ function editWecom(origin: PushOrigin, draft: WecomDraft, recoveredText?: string
     count.classList.toggle("bad", bytes > draft.limit);
     send.disabled = text.disabled || bytes > draft.limit || !text.value.trim() || (!check.hidden && !checked.checked);
   };
-  text.value = recoveredText ?? draft.text;
-  if (recovering) {
-    error.textContent = deliveryWarning();
-    error.hidden = check.hidden = discard.hidden = false;
-  }
+  const showFailure = (message: string) => {
+    const unknown = uncertainPushes.has(origin.key);
+    const warnings = [message];
+    if (unknown && message !== deliveryWarning()) warnings.push(deliveryWarning());
+    if (conflict) warnings.push(t(
+      "草稿仍绑定原机器人和纪要。恢复原设置后才能重试；如需更换目标，请先复制编辑稿，再放弃草稿。",
+      "This edit is still bound to the original bot and minutes. Restore them before retrying, or copy the edit and discard it to start a new share.",
+    ));
+    error.textContent = warnings.filter(Boolean).join(" ");
+    error.hidden = !error.textContent;
+    check.hidden = !(unknown || conflict);
+    checkLabel.textContent = conflict
+      ? (unknown ? t("我已查看群聊并恢复原机器人及纪要，确认重试", "I checked the group and restored the original bot and minutes")
+        : t("我已恢复原机器人及纪要，确认重试", "I restored the original bot and minutes"))
+      : t("我已查看群聊，确认需要重试", "I checked the group and want to retry");
+    discard.hidden = copy.hidden = false;
+  };
+  text.value = recovered?.text ?? draft.text;
+  if (recovering) showFailure(recovered?.message ?? deliveryWarning());
+  const returnFromEditor = () => {
+    if (version && isCurrentMeeting(id)) void showMinutesHistory(version);
+    else closeModal();
+  };
+  copy.onclick = () => { text.focus(); text.select(); };
   discard.onclick = () => {
     if (pendingPush) return;
-    uncertainEdits.delete(origin.key);
+    if (!isCurrentMeeting(id)) { closeModal(); return; }
+    retainedEdits.delete(origin.key);
     // Discarding text does not confirm that an earlier push was never delivered.
-    if (version) void showMinutesHistory(version);
-    else closeModal();
+    returnFromEditor();
   };
   checked.onchange = text.oninput = update;
   update();
@@ -885,33 +909,29 @@ function editWecom(origin: PushOrigin, draft: WecomDraft, recoveredText?: string
     update();
     text.focus();
   };
-  cancel.onclick = () => version ? showMinutesHistory(version) : closeModal();
+  cancel.onclick = returnFromEditor;
   send.onclick = async () => {
     if (send.disabled || pendingPush) return;
+    if (!isCurrentMeeting(id)) { closeModal(); return; }
     $("#dialogTitle").textContent = t("企业微信消息", "WeCom message");
     $(".dialog-header p").textContent = label;
-    text.disabled = cancel.disabled = send.disabled = discard.disabled = true;
+    text.disabled = cancel.disabled = send.disabled = discard.disabled = copy.disabled = true;
     if (summary) summary.disabled = true;
-    error.hidden = check.hidden = discard.hidden = true;
+    error.hidden = check.hidden = discard.hidden = copy.hidden = true;
     checked.checked = false;
     try {
       const request = requestPush(origin, { destination: draft.destination, text: text.value });
       update();
       await request;
-      uncertainEdits.delete(origin.key);
+      retainedEdits.delete(origin.key);
       if (text.isConnected && !$("#modal").hidden) closeModal();
     } catch (e) {
-      if (uncertainPushes.has(origin.key)) {
-        uncertainEdits.set(origin.key, { draft, text: text.value });
-      }
-      text.disabled = cancel.disabled = discard.disabled = false;
-      if (summary) summary.disabled = false;
+      conflict = conflict || (e instanceof ApiError && e.status === 409);
       const message = errorMessage(e);
-      error.textContent = uncertainPushes.has(origin.key) && message !== deliveryWarning()
-        ? `${message} ${deliveryWarning()}` : message;
-      error.hidden = false;
-      check.hidden = !uncertainPushes.has(origin.key);
-      discard.hidden = !uncertainEdits.has(origin.key);
+      retainedEdits.set(origin.key, { draft, text: text.value, message, conflict });
+      text.disabled = cancel.disabled = discard.disabled = copy.disabled = false;
+      if (summary) summary.disabled = false;
+      showFailure(message);
       update();
       toast(`${label} · ${errorMessage(e)}`, true);
     }
@@ -962,7 +982,7 @@ function openActions(d: MeetingDetail): void {
     ? [
         { label: t("导出 PDF", "Export PDF"), icon: ICON.file, run: () => toPdf(d) },
         { label: t("复制为 Markdown", "Copy as Markdown"), icon: ICON.copy, run: () => copyText(fishboneToText(d.minutes)) },
-        { label: t("推送到群", "Share to chat"), icon: ICON.send, run: pushMinutes },
+        { label: t("推送到群", "Share to chat"), icon: ICON.send, run: () => void shareMinutes(d) },
       ]
     : [];
   const content: SheetItem[] = [

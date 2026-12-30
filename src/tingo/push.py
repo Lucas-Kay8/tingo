@@ -111,13 +111,22 @@ def list_markdown(md: str) -> str:
 
 
 def wecom_summary(minutes: str) -> str:
-    # 空的总结段后面可能紧接着下一节标题、代码块或表格。
-    from .meetings import one_liner
-
-    line = one_liner(minutes.replace("\r\n", "\n"))
-    if re.match(r"#{1,6}(?:[ \t]|$)", line) or line.startswith(("```", "~~~", "|")) or len(line.encode()) > WECOM_LIMIT:
-        return ""
-    return line
+    # 只取现有总结段；跨行内容不静默省略。遇到代码块、表格或超限则不提供快捷键。
+    lines = terms.remove(minutes.replace("\r\n", "\n")).splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() not in ("## 一句话总结", "## Summary"):
+            continue
+        section = []
+        for text in lines[index + 1 :]:
+            stripped = text.strip()
+            if re.match(r"#{1,6}(?:[ \t]|$)", stripped):
+                break
+            if stripped.startswith(("```", "~~~", "|")):
+                return ""
+            section.append(text)
+        summary = "\n".join(section).strip()
+        return summary if len(summary.encode()) <= WECOM_LIMIT else ""
+    return ""
 
 
 def wecom_body(text: str) -> dict:

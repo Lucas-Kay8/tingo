@@ -3408,7 +3408,7 @@ mod tests {
         use crate::minutes_history as history;
         let (s, dir, sent) = push_fixture("push-api");
         let app = router(s.clone());
-        let old = format!("# Title\r\n```terms\r\n{{}}\r\n```\r\n## Summary\r\nRelease\r\n{}", "x".repeat(4001));
+        let old = format!("# Title\r\n```terms\r\n{{}}\r\n```\r\n## Summary\r\nRelease\r\n## Details\r\n{}", "x".repeat(4001));
         history::save(&dir, &old).unwrap();
         history::save(&dir, &"字".repeat(1400)).unwrap();
         let version = history::list(&dir).unwrap()[0].id.clone();
