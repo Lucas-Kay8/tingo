@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <b><a href="https://apps.apple.com/app/id6831226378">欢迎体验听过 iOS 版（App Store）</a></b> · <a href="https://tancheng33.github.io/tingo/ios/">iPhone 和 iPad 使用指南</a><br>
+  <b><a href="https://apps.apple.com/app/id6831226378">欢迎体验听过 iOS 版（App Store）</a></b> · <a href="https://tancheng33.github.io/tingo/ios/">iPhone 和 iPad 使用指南</a> · <a href="https://tancheng33.github.io/tingo/ios/voice-memos/">iPhone 语音备忘录离线转文字</a><br>
   <sub>iOS 18 起 · 含可选订阅 · 上架情况以所在地区的 App Store 为准</sub>
 </p>
 
