@@ -414,6 +414,16 @@ fn resume_range(header: &str, have: u64, len: Option<u64>) -> Option<(u64, u64)>
         && len.is_none_or(|n| n == end - start)).then_some((end, total))
 }
 
+// A rejected offset must stay invalid even if the full request fails before
+// opening the file. Only discard the in-progress transfer, never the installed file.
+fn discard_rejected_part(part: &Path) -> Result<(), String> {
+    match fs::remove_file(part) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 fn fetch_to(
     client: &reqwest::blocking::Client,
     url: &str,
@@ -427,10 +437,12 @@ fn fetch_to(
     let mut last_err = String::new();
     let mut restart = false;
     for attempt in 0..8 {
-        if attempt > 0 && !restart {
+        if std::mem::take(&mut restart) {
+            discard_rejected_part(part)?;
+        } else if attempt > 0 {
             std::thread::sleep(Duration::from_secs(2));
         }
-        let have = if std::mem::take(&mut restart) { 0 } else { fs::metadata(part).map(|m| m.len()).unwrap_or(0) };
+        let have = fs::metadata(part).map(|m| m.len()).unwrap_or(0);
         let mut req = client.get(url).header("Accept-Encoding", "identity");
         if have > 0 {
             req = req.header("Range", format!("bytes={have}-"));
@@ -500,7 +512,10 @@ fn fetch_to(
             Err(e) => last_err = e,
         }
     }
-    // 下了一半的 .part 留着，下次接着下
+    // Keep interrupted transfers for the next call, except a range rejected on the final attempt.
+    if restart {
+        discard_rejected_part(part)?;
+    }
     Err(tr(
         &format!("下载失败（{url}）：{last_err}"),
         &format!("Download failed ({url}): {last_err}"),
@@ -706,45 +721,69 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    #[test]
-    fn only_a_valid_partial_response_can_append_to_a_model() {
+    // The fixture serves exactly one response per connection. Check the actual Range
+    // header after writing the response so a failed assertion isn't a network error.
+    fn check_transfer(steps: &'static [(Option<&'static str>, &'static str)], expected: &[u8]) {
         use std::io::{BufRead, BufReader};
         use std::net::TcpListener;
 
         let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir_all(&dir).unwrap();
         let dest = dir.join("silero_vad.onnx");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/model", listener.local_addr().unwrap());
+        let part = model_part(&dest, &url);
+        fs::write(&part, b"abc").unwrap();
+        let worker = std::thread::spawn(move || {
+            for &(range, response) in steps {
+                let (mut socket, _) = listener.accept().unwrap();
+                let request = BufReader::new(&socket).lines().map(Result::unwrap)
+                    .take_while(|s| !s.is_empty()).collect::<Vec<_>>();
+                let ranges = request.iter().filter_map(|line| {
+                    let (key, value) = line.split_once(':')?;
+                    key.eq_ignore_ascii_case("range").then(|| value.trim())
+                }).collect::<Vec<_>>();
+                let (status, headers) = response.split_once("\r\n").unwrap();
+                let reply = format!("HTTP/1.1 {status}\r\nConnection: close\r\n{headers}");
+                socket.write_all(reply.as_bytes()).unwrap();
+                assert_eq!(ranges.as_slice(), range.as_slice(), "{status}");
+            }
+        });
         let client = reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
-        for (first, resume) in [
-            ("206 Partial Content\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\n\r\ndef", true),
-            ("206 Partial Content\r\nContent-Range: bytes 0-2/3\r\nContent-Length: 3\r\n\r\nbad", false),
-            ("416 Range Not Satisfiable\r\nContent-Range: bytes */3\r\nContent-Length: 0\r\n\r\n", false),
-        ] {
-            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}/model", listener.local_addr().unwrap());
-            let part = model_part(&dest, &url);
-            fs::write(&part, b"abc").unwrap();
-            let worker = std::thread::spawn(move || {
-                let send = |response: &str, ranged: bool| {
-                    let (mut socket, _) = listener.accept().unwrap();
-                    let request = BufReader::new(&socket).lines().map(Result::unwrap)
-                        .take_while(|s| !s.is_empty()).collect::<Vec<_>>();
-                    assert_eq!(request.iter().any(|s| s.eq_ignore_ascii_case("range: bytes=3-")), ranged);
-                    write!(socket, "HTTP/1.1 {response}").unwrap();
-                };
-                send(first, true);
-                if !resume {
-                    send("200 OK\r\nContent-Length: 3\r\n\r\nnew", false);
-                }
-            });
-            let size = fetch_to(&client, &url, &dest, &part, |_| {}).unwrap();
-            let expected: &[u8] = if resume { b"abcdef" } else { b"new" };
-            assert_eq!(size, expected.len() as u64);
-            assert_eq!(fs::read(&dest).unwrap(), expected);
-            assert!(!part.exists());
-            worker.join().unwrap();
-        }
+        let size = fetch_to(&client, &url, &dest, &part, |_| {}).unwrap();
+        assert_eq!(size, expected.len() as u64);
+        assert_eq!(fs::read(&dest).unwrap(), expected);
+        assert!(!part.exists());
         fs::remove_dir_all(dir).unwrap();
+        worker.join().unwrap();
+    }
+
+    const RESUME: Option<&str> = Some("bytes=3-");
+    const BAD_RANGE: &str = "206 Partial Content\r\nContent-Range: bytes 0-2/3\r\nContent-Length: 3\r\n\r\nbad";
+    const REJECTED: &str = "416 Range Not Satisfiable\r\nContent-Range: bytes */3\r\nContent-Length: 0\r\n\r\n";
+    const REPLACEMENT: &str = "200 OK\r\nContent-Length: 3\r\n\r\nnew";
+
+    #[test]
+    fn only_a_valid_partial_response_can_append_to_a_model() {
+        check_transfer(&[(RESUME, "206 Partial Content\r\nContent-Range: bytes 3-5/6\r\nContent-Length: 3\r\n\r\ndef")], b"abcdef");
+        check_transfer(&[(RESUME, BAD_RANGE), (None, REPLACEMENT)], b"new");
+        check_transfer(&[(RESUME, REJECTED), (None, REPLACEMENT)], b"new");
+    }
+
+    #[test]
+    fn a_failed_restart_does_not_revive_a_rejected_range() {
+        const BUSY: &str = "503 Service Unavailable\r\nContent-Length: 0\r\n\r\n";
+        check_transfer(&[(RESUME, REJECTED), (None, BUSY), (None, REPLACEMENT)], b"new");
+        check_transfer(&[(RESUME, BAD_RANGE), (None, BUSY), (None, REPLACEMENT)], b"new");
+    }
+
+    #[test]
+    fn interrupted_replacement_resumes_only_its_own_bytes() {
+        check_transfer(&[
+            (RESUME, REJECTED),
+            (None, "200 OK\r\nContent-Length: 6\r\n\r\nxy"),
+            (Some("bytes=2-"), "206 Partial Content\r\nContent-Range: bytes 2-5/6\r\nContent-Length: 4\r\n\r\nz123"),
+        ], b"xyz123");
     }
 
     #[test]
