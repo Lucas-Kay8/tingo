@@ -69,7 +69,7 @@ export function updateHome(job: Job, prev: Job, forceRender = false): void {
   if (!glass) return;
   const aurora = $("#aurora");
   aurora.classList.toggle("live", false);
-  if (forceRender || phase !== phaseOf(prev) || glass.dataset.phase !== phase) {
+  if (forceRender || phase !== phaseOf(prev) || glass.dataset.phase !== phase || (phase === "error" && job.id !== prev.id)) {
     const height = glass.getBoundingClientRect().height;
     const hadPhase = !!glass.dataset.phase;
     glass.dataset.phase = phase;
@@ -154,7 +154,7 @@ function updateDownloading(job: Job): void {
 const errorView = (job: Job) => `
   <div class="live-head">${t("模型下载没有完成", "The model download didn't finish")}</div>
   <div class="err-box" style="margin-top:12px">${esc(job.error)}</div>
-  <div class="proc-note">${t("已下载的部分会保留，重试时接着下", "What's downloaded is kept — retrying resumes from there")}</div>
+  <div class="proc-note">${t("同一线路重试时会尝试续传，换线路会重新下载未完成的文件", "Retry on the same source to resume when possible. Switching sources restarts incomplete files.")}</div>
   ${modelFolder()}
   <div class="glass-foot">
     <button class="btn" id="againBtn">${t("关闭", "Close")}</button>
@@ -177,7 +177,9 @@ function bindHome(phase: Phase): void {
     dl.onclick = async () => {
       (dl as HTMLButtonElement).disabled = true;
       try {
+        const previous = S.job;
         S.job = await api<Job>("/api/models/download", downloadInit());
+        if (previous.kind === "models" && previous.state === "error" && previous.id) void dismissJob(previous.id);
         poll();
       } catch (e) {
         toast(errorMessage(e), true);
