@@ -2,6 +2,8 @@
 //! formatting or model output makes the alignment ambiguous, keep it whole.
 use super::{is_cjk, tidy_cjk_spaces, SR};
 
+const BREAKS: &str = "。？！；，.?!;,";
+
 pub(super) fn decoded(
     raw: &str,
     tokens: &[String],
@@ -14,6 +16,30 @@ pub(super) fn decoded(
         .and_then(|t| align(&text, tokens, t))
         .unwrap_or_default();
     (text, points)
+}
+
+// Alignment skips symbols. Keep an unambiguous sign or currency with the
+// answer ("多少？-5%"). A dash in a code or an operator is not a hand-off.
+fn numeric_start(gap: &str) -> Option<usize> {
+    const SIGNS: &str = "+-±−＋－";
+    const CURRENCY: &str = "$＄¥￥€£₹₩";
+    let Some(start) = gap.find(|c| SIGNS.contains(c) || CURRENCY.contains(c)) else {
+        return Some(gap.len());
+    };
+    if !gap[..start].trim_end().ends_with(|c| BREAKS.contains(c)) {
+        return None;
+    }
+    let (mut sign, mut currency) = (false, false);
+    for c in gap[start..].chars().filter(|c| !c.is_whitespace()) {
+        if SIGNS.contains(c) && !sign {
+            sign = true;
+        } else if CURRENCY.contains(c) && !currency {
+            currency = true;
+        } else {
+            return None;
+        }
+    }
+    Some(start)
 }
 
 fn align(text: &str, tokens: &[String], times: &[f32]) -> Option<Vec<(u64, usize)>> {
@@ -34,11 +60,16 @@ fn align(text: &str, tokens: &[String], times: &[f32]) -> Option<Vec<(u64, usize
             }
             if let Some((end, prev, t)) = prior.filter(|_| index == 0) {
                 let between = &text[end..byte];
-                let punct = between.chars().any(|p| "。？！；，.?!;,".contains(p));
+                let punct = between.chars().any(|p| BREAKS.contains(p));
                 let word_start = !between.is_empty() || is_cjk(prev) || is_cjk(ch);
                 let number = prev.is_ascii_digit() && ch.is_ascii_digit();
                 if !number && word_start && (punct || ms - t >= 480) {
-                    points.push(((t + ms) / 2, byte));
+                    let cut = if ch.is_numeric() {
+                        end + numeric_start(between)?
+                    } else {
+                        byte
+                    };
+                    points.push(((t + ms) / 2, cut));
                 }
             }
             prior = Some((byte + emitted.len_utf8(), emitted, ms));
@@ -50,6 +81,39 @@ fn align(text: &str, tokens: &[String], times: &[f32]) -> Option<Vec<(u64, usize
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signed_answer_keeps_its_prefix_when_speakers_change() {
+        let tokens = ["上", "周", "多", "少", "？", "-5", "%", "。"].map(String::from);
+        let times = [1.1, 1.5, 1.9, 2.3, 2.4, 2.9, 3.2, 3.4];
+        let (text, breaks) = decoded("上周多少？-5%。", &tokens, Some(&times), 21 * SR / 4);
+        assert_eq!(text, "上周多少？-5%。");
+        assert_eq!(breaks, [(2600, "上周多少？".len())]);
+        assert_eq!(text.split_at(breaks[0].1), ("上周多少？", "-5%。"));
+    }
+
+    #[test]
+    fn numeric_prefixes_can_be_separate_tokens() {
+        for prefix in ["+", "−", "－", "＋", "±", "$", "-￥", "€ +"] {
+            let tokens = ["Change", "?", prefix, "5", ".", "2"].map(String::from);
+            let times = [2.3, 2.4, 2.5, 2.9, 3.1, 3.8];
+            let raw = format!("Change? {prefix}5.2");
+            let (text, breaks) = decoded(&raw, &tokens, Some(&times), 6 * SR);
+            assert_eq!(text, format!("{raw}."));
+            assert_eq!(breaks, [(2600, "Change? ".len())]);
+            assert_eq!(&text[breaks[0].1..], format!("{prefix}5.2."));
+        }
+    }
+
+    #[test]
+    fn ambiguous_operators_are_not_speaker_boundaries() {
+        for raw in ["A-5", "C++17", "X + 5", "A? +-5", "A? -.5", "2-5"] {
+            let tokens = [&raw[..1], &raw[1..]].map(String::from);
+            let (text, breaks) = decoded(raw, &tokens, Some(&[2.3, 2.9]), 6 * SR);
+            assert_eq!(text, format!("{raw}."));
+            assert!(breaks.is_empty(), "{raw}");
+        }
+    }
 
     #[test]
     fn punctuation_stays_on_the_left_and_word_pieces_stay_together() {
