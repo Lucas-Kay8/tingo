@@ -62,7 +62,7 @@ pub struct ModelInfo {
     pub size: u64,
 }
 
-pub fn catalog() -> [ModelInfo; 6] {
+pub fn catalog() -> [ModelInfo; 7] {
     [
         ModelInfo {
             kind: AsrKind::XAsr,
@@ -72,6 +72,15 @@ pub fn catalog() -> [ModelInfo; 6] {
                 "Recognizes Chinese, English and mixed speech with automatic punctuation and capitalization.",
             ),
             size: XASR_SIZES.iter().sum(),
+        },
+        ModelInfo {
+            kind: AsrKind::XAsrInt8,
+            name: "X-ASR zh-en INT8",
+            desc: tr(
+                "中英文混说，自动加标点。按句识别，模型包约 136 MB，不含共用的声纹和语音检测模型。",
+                "Chinese and English with automatic punctuation. Decodes one turn at a time. The 136 MB download excludes shared voice and speech detection models.",
+            ),
+            size: 136_396_739,
         },
         ModelInfo { kind: AsrKind::AppleSpeech, name: "Apple Speech",
             desc: tr("macOS 26+ 系统本地识别；请明确选择中文或英文。系统管理语言模型，仍需基础声纹模型", "On-device system speech on macOS 26+. Select Chinese or English. Language assets are system-managed; shared speaker models are still needed"), size: 0 },
@@ -119,6 +128,10 @@ fn archive(kind: AsrKind) -> Option<(&'static str, &'static str)> {
     match kind {
         // X-ASR 不是 sherpa-onnx 的发布包，是几个单独的文件，见 [`xasr_downloads`]
         AsrKind::Paraformer | AsrKind::AppleSpeech | AsrKind::XAsr => None,
+        AsrKind::XAsrInt8 => Some((
+            "sherpa-onnx-x-asr-zipformer-transducer-zh-en-punct-int8-2026-06-03",
+            "download/x-asr-int8.tar.bz2",
+        )),
         AsrKind::SenseVoice => Some(("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09", "download/sensevoice.tar.bz2")),
         AsrKind::FunAsrNano => Some(("sherpa-onnx-funasr-nano-int8-2025-12-30", "download/funasr-nano.tar.bz2")),
         AsrKind::Parakeet => Some(("sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8", "download/parakeet.tar.bz2")),
@@ -208,8 +221,8 @@ fn space_needed(paths: &ModelPaths, list: &[Download]) -> u64 {
 }
 
 /// 模型目录里属于听过的东西；换位置后清理旧目录只碰这些，用户放在旁边的文件不动
-pub const OWNED: [&str; 11] = [
-    "paraformer", "sensevoice", "funasr-nano", "apple-speech", "parakeet", "x-asr", "punct", "download",
+pub const OWNED: [&str; 12] = [
+    "paraformer", "sensevoice", "funasr-nano", "apple-speech", "parakeet", "x-asr", "x-asr-int8", "punct", "download",
     "silero_vad.onnx", "campplus_zh.onnx", "active-asr.txt",
 ];
 
@@ -256,7 +269,15 @@ pub fn ensure_model(
         if kind == AsrKind::Paraformer {
             prepare_paraformer(&paths.dir.join("download"), &paths.asr_dir(kind))?;
         } else if let Some((_, tar)) = archive(kind) {
-            extract_dir(&paths.dir.join(tar), &paths.asr_dir(kind))?;
+            let package = paths.dir.join(tar);
+            extract_dir(&package, paths, kind).inspect_err(|_| {
+                if kind == AsrKind::XAsrInt8 {
+                    // The download marker otherwise makes every retry reuse the rejected archive.
+                    let _ = fs::remove_file(ok_marker(&package));
+                    let _ = fs::remove_file(&package);
+                    let _ = fs::remove_dir_all(paths.asr_dir(kind).with_extension("tmp"));
+                }
+            })?;
         }
     }
     if !paths.ready_for(kind) {
@@ -340,6 +361,7 @@ fn final_exists(paths: &ModelPaths, to: &str) -> bool {
             paths.paraformer().is_file() && paths.tokens().is_file()
         }
         "download/punct.tar.bz2" | "punct/model.onnx" => paths.punct().is_file(),
+        "download/x-asr-int8.tar.bz2" => paths.asr_ready(AsrKind::XAsrInt8),
         "download/sensevoice.tar.bz2" => paths.asr_ready(AsrKind::SenseVoice),
         "download/funasr-nano.tar.bz2" => paths.asr_ready(AsrKind::FunAsrNano),
         "download/parakeet.tar.bz2" => paths.asr_ready(AsrKind::Parakeet),
@@ -542,7 +564,11 @@ fn extract_punct(tar_bz2: &Path, dst: &Path) -> Result<(), String> {
 }
 
 /// 解压 sherpa-onnx 的模型包：去掉最外层目录，跳过示例音频和说明。先解到临时目录，完整了再改名。
-fn extract_dir(tar_bz2: &Path, dst: &Path) -> Result<(), String> {
+fn extract_dir(tar_bz2: &Path, paths: &ModelPaths, kind: AsrKind) -> Result<(), String> {
+    let dst = paths.asr_dir(kind);
+    // The compact package includes a Python demo and a separate BPE model.
+    // It has a fixed four-file layout, unlike models with runtime tokenizer assets.
+    let required = (kind == AsrKind::XAsrInt8).then(|| paths.asr_files(kind));
     let tmp = dst.with_extension("tmp");
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
@@ -555,6 +581,7 @@ fn extract_dir(tar_bz2: &Path, dst: &Path) -> Result<(), String> {
         let rel: PathBuf = path.components().skip(1).collect();
         let skip = rel.as_os_str().is_empty()
             || rel.starts_with("test_wavs")
+            || required.as_ref().is_some_and(|files| !files.contains(&dst.join(&rel)))
             || rel.extension().is_some_and(|e| e == "md")
             || rel.components().any(|c| matches!(c, std::path::Component::ParentDir));
         if skip || !entry.header().entry_type().is_file() {
@@ -564,13 +591,112 @@ fn extract_dir(tar_bz2: &Path, dst: &Path) -> Result<(), String> {
         fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
         entry.unpack(&out).map_err(|e| e.to_string())?;
     }
-    let _ = fs::remove_dir_all(dst);
+    if let Some(files) = required {
+        for file in files {
+            let rel = file.strip_prefix(&dst).map_err(|e| e.to_string())?;
+            if !tmp.join(rel).is_file() || tmp.join(rel).metadata().map_err(|e| e.to_string())?.len() == 0 {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(tr("模型包不完整，请重新下载", "The model archive is incomplete. Please download it again.").into());
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&dst);
     fs::rename(&tmp, dst).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_install_allows_a_fresh_download_after_a_bad_archive() {
+        let paths = ModelPaths::new(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let kind = AsrKind::XAsrInt8;
+        for file in paths.required_files(AsrKind::XAsr) {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"installed").unwrap();
+        }
+        paths.set_active(AsrKind::XAsr).unwrap();
+        let list = pending(&paths, kind, Source::Github);
+        assert_eq!(list.len(), 1);
+        let package = paths.dir.join(list[0].to);
+        fs::create_dir_all(package.parent().unwrap()).unwrap();
+        fs::write(&package, b"broken archive").unwrap();
+        let marker = ok_marker(&package);
+        File::create(&marker).unwrap();
+
+        assert!(ensure_model(&paths, kind, Source::Github, |_, _| {}).is_err());
+        assert!(!marker.exists(), "retry must not skip the download");
+        assert!(!package.exists());
+        assert!(!paths.asr_dir(kind).with_extension("tmp").exists());
+        assert_eq!(paths.active(), AsrKind::XAsr);
+        assert!(paths.ready() && !paths.ready_for(kind));
+        fs::remove_dir_all(paths.dir).unwrap();
+    }
+
+    #[test]
+    fn compact_package_ignores_demos_and_checks_completeness_before_replacing_files() {
+        let paths = ModelPaths::new(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let kind = AsrKind::XAsrInt8;
+        let dir = paths.asr_dir(kind);
+        let archive = paths.dir.join("archive.tar.bz2");
+        fs::create_dir_all(&dir).unwrap();
+        let files = paths.asr_files(kind);
+        fs::write(&files[0], b"existing").unwrap();
+
+        let write_archive = |count: usize| {
+            let writer = bzip2::write::BzEncoder::new(File::create(&archive).unwrap(), bzip2::Compression::fast());
+            let mut builder = tar::Builder::new(writer);
+            let extras = [dir.join("demo.py"), dir.join("bpe.model"), dir.join("extra/tokens.txt")];
+            for file in files.iter().take(count).chain(extras.iter()) {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(4);
+                header.set_mode(0o600);
+                header.set_cksum();
+                let rel = Path::new("pkg").join(file.strip_prefix(&dir).unwrap());
+                builder.append_data(&mut header, rel, &b"data"[..]).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap();
+        };
+
+        write_archive(3);
+        assert!(extract_dir(&archive, &paths, kind).is_err());
+        assert_eq!(fs::read(&files[0]).unwrap(), b"existing");
+        write_archive(4);
+        extract_dir(&archive, &paths, kind).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+        assert!(paths.asr_ready(kind));
+        fs::remove_dir_all(&paths.dir).unwrap();
+    }
+
+    #[test]
+    fn compact_x_asr_is_separate_and_reuses_the_base_models() {
+        let paths = ModelPaths::new(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let kind = AsrKind::from_id("x-asr-int8").expect("optional compact X-ASR");
+        assert!(kind.punctuates() && !kind.uses_language());
+        assert_ne!(paths.asr_dir(kind), paths.asr_dir(AsrKind::XAsr));
+        for file in paths.required_files(AsrKind::XAsr) {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, []).unwrap();
+        }
+        assert!(paths.ready() && !paths.ready_for(kind));
+        for source in [Source::Github, Source::Cn] {
+            let needed = pending(&paths, kind, source);
+            assert_eq!(needed.len(), 1);
+            assert_eq!(needed[0].size, 136_396_739);
+            assert!(needed[0].url.ends_with("zh-en-punct-int8-2026-06-03.tar.bz2"));
+        }
+        fs::create_dir_all(paths.asr_dir(kind)).unwrap();
+        for file in paths.asr_files(kind) {
+            fs::write(file, []).unwrap();
+        }
+        assert!(paths.ready_for(kind) && pending(&paths, kind, Source::Github).is_empty());
+        assert_eq!(paths.active(), AsrKind::XAsr);
+        paths.set_active(kind).unwrap();
+        assert_eq!(paths.active(), kind);
+        assert!(paths.ready() && paths.ready_for(AsrKind::XAsr));
+        fs::remove_dir_all(paths.dir).unwrap();
+    }
 
     #[test]
     fn first_install_only_needs_x_asr_vad_and_speaker() {
