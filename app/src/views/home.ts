@@ -118,6 +118,9 @@ function idleForm(): string {
   if (needsModels()) return downloadPanel();
   const sys = S.env ? S.env.system_audio : true;
   const cut = interruptedMeeting();
+  const hints = S.env?.models_downloadable && !isIOS()
+    ? t("热词只用于本场纪要（可选），用逗号隔开", "Terms for this meeting’s minutes only, separated by commas")
+    : t("热词（可选）：人名、项目代号、专有名词，用逗号隔开", "Hotwords (optional): names, project codes, jargon — comma separated");
   return `
     ${
       cut
@@ -129,7 +132,7 @@ function idleForm(): string {
         : ""
     }
     <input class="title-input" id="fTitle" placeholder="${t("会议名称，比如：周会、项目评审", "Meeting name, e.g. Weekly sync, Design review")}" value="${esc(S.form.title)}" maxlength="60">
-    <input class="hot-input" id="fHot" placeholder="${t("热词（可选）：人名、项目代号、专有名词，用逗号隔开", "Hotwords (optional): names, project codes, jargon — comma separated")}" value="${esc(S.form.hotwords)}">
+    <input class="hot-input" id="fHot" placeholder="${hints}" aria-label="${hints}" value="${esc(S.form.hotwords)}">
     <div class="glass-foot">
       <button class="toggle desk-only ${S.form.system && sys ? "on" : ""}" id="tSys" aria-pressed="${Boolean(S.form.system && sys)}" ${sys ? "" : `disabled title='${t("需要 macOS 15+", "Requires macOS 15+")}'`}>${ICON.monitor}${t("系统声音", "System audio")}</button>
       <button class="toggle desk-only ${S.form.mic ? "on" : ""}" id="tMic" aria-pressed="${Boolean(S.form.mic)}">${ICON.mic}${t("麦克风", "Microphone")}</button>
@@ -253,17 +256,22 @@ async function startRecording(continueOf?: { id: string; title: string }): Promi
     const label = btn.previousElementSibling;
     if (label) label.textContent = t("正在启动…", "Starting…");
   }
+  // A continuation belongs to a different meeting. Keep the new-meeting draft intact.
+  const { title, hotwords } = S.form;
   try {
     S.job = await api<Job>("/api/record/start", {
       json: {
-        title: continueOf?.title || S.form.title.trim() || t("会议", "Meeting"),
+        title: (continueOf ? continueOf.title.trim() : title.trim()) || t("会议", "Meeting"),
         system: sys,
         mic,
-        hotwords: S.form.hotwords.split(/[,，、\s]+/).filter(Boolean),
+        hotwords: continueOf ? [] : hotwords.split(/[,，、\s]+/).filter(Boolean),
         continue_of: continueOf?.id,
       },
     });
-    S.form.title = "";
+    if (!continueOf) {
+      if (S.form.title === title) S.form.title = "";
+      if (S.form.hotwords === hotwords) S.form.hotwords = "";
+    }
     haptic("record");
     poll();
     return true;
