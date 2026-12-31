@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <b><a href="https://apps.apple.com/app/id6831226378">欢迎体验听过 iOS 版（App Store）</a></b> · <a href="https://tancheng33.github.io/tingo/ios/">iPhone 和 iPad 使用指南</a><br>
+  <b><a href="https://apps.apple.com/app/id6831226378">欢迎体验听过 iOS 版（App Store）</a></b> · <a href="https://tancheng33.github.io/tingo/ios/">iPhone 和 iPad 使用指南</a> · <a href="https://tancheng33.github.io/tingo/ios/voice-memos/">iPhone 语音备忘录离线转文字</a><br>
   <sub>iOS 18 起 · 含可选订阅 · 上架情况以所在地区的 App Store 为准</sub>
 </p>
 
@@ -81,7 +81,9 @@
 
 ### 搜得到会上说过的每一句话
 
-在会议列表里搜关键词，会把所有会议的转写都翻一遍，列出命中的原话，点一句就跳到那场会的那一秒。纪要末尾的「人名与术语」会列出正确写法和误听写法（比如「历史工单」被听成「历史中单」），搜索时两种写法都能找到。勾选想保留的词，点「加入所选热词」，也可以直接点「全部加入热词」。只会保存正确写法，已有热词会自动跳过。
+Mac 上按 **⌘ K**，Windows 上按 **Ctrl K**，就能跨会议搜索转写和纪要，已归档的会议也能找到。点带时间的那一句就能跳到原话。[在示例会议里搜一下「邮箱」](https://tancheng33.github.io/tingo/guides/search-recordings.html)，看看谁接了这个任务。
+
+纪要末尾的「人名与术语」会列出正确写法和误听写法（比如「历史工单」被听成「历史中单」），搜索时两种写法都能找到。勾选想保留的词，点「加入所选热词」，也可以直接点「全部加入热词」。只会保存正确写法，已有热词会自动跳过。
 
 ### 谁说了什么
 

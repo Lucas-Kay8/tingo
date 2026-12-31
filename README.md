@@ -20,7 +20,7 @@
 </p>
 
 <p align="center">
-  <b><a href="https://apps.apple.com/app/id6831226378">Try Tingo for iPhone and iPad on the App Store</a></b> · <a href="https://tancheng33.github.io/tingo/ios/en/">iOS guide</a><br>
+  <b><a href="https://apps.apple.com/app/id6831226378">Try Tingo for iPhone and iPad on the App Store</a></b> · <a href="https://tancheng33.github.io/tingo/ios/en/">iOS guide</a> · <a href="https://tancheng33.github.io/tingo/ios/en/voice-memos/">Transcribe an iPhone Voice Memo offline</a><br>
   <sub>iOS 18+ · Optional subscription · Availability varies by region</sub>
 </p>
 
@@ -85,7 +85,9 @@ After you stop recording, transcription and minutes run in the background and th
 
 ### Search everything that was said
 
-Search the meeting list and Tingo looks through every transcript, lists the matching sentences, and jumps to that second of that meeting. **Names & terms** at the end of the minutes shows the correct spelling alongside misheard variants so you can search for either. Check the terms you want and click **Add selected**, or click **Add all to hotwords** in one step. Tingo saves only the correct spellings and skips existing hotwords.
+Press **⌘ K** on Mac or **Ctrl K** on Windows to search transcripts and notes across meetings, including archived ones. Click a line with a timestamp to jump to the transcript. [Try searching the sample meeting for one word](https://tancheng33.github.io/tingo/guides/search-recordings.en.html).
+
+**Names & terms** at the end of the minutes shows the correct spelling alongside misheard variants so you can search for either. Check the terms you want and click **Add selected**, or click **Add all to hotwords** in one step. Tingo saves only the correct spellings and skips existing hotwords.
 
 ### Who said what
 
