@@ -6,7 +6,7 @@ import { api, isIOS, meetingPath, type Job } from "./api";
 import { errorMessage, toast } from "./dom";
 import { usesLocalMinutes } from "./local-minutes";
 import { refreshEnv, refreshMeetings } from "./sidebar";
-import { isBusy, jobTitle, needsModels, S } from "./state";
+import { isBusy, jobTitle, needsModels, S, transcriptOnly } from "./state";
 import { renderTasks } from "./tasks";
 import { updateDetailJob } from "./views/detail";
 import { updateHome } from "./views/home";
@@ -121,7 +121,8 @@ export async function poll(): Promise<void> {
       if (j.state === "done") void afterMerge(j);
       else toast(t(`合并没有完成：${j.error ?? ""}`, `The merge didn't finish: ${j.error ?? ""}`), true);
     } else if (j.kind !== "update" && !here) {
-      if (j.state === "done") toast(t(`「${jobTitle(j)}」的纪要已生成`, `Minutes ready: ${jobTitle(j)}`));
+      if (transcriptOnly(j)) toast(t(`「${jobTitle(j)}」转写完成`, `Transcript ready · ${jobTitle(j)}`));
+      else if (j.state === "done") toast(t(`「${jobTitle(j)}」的纪要已生成`, `Minutes ready: ${jobTitle(j)}`));
       else toast(t(`「${jobTitle(j)}」没有处理完：${j.error ?? ""}`, `${jobTitle(j)} didn't finish: ${j.error ?? ""}`), true);
     }
     if (j.state === "done" && j.notice) toast(j.notice, /^(没能|Couldn't)/.test(j.notice));

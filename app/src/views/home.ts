@@ -306,7 +306,7 @@ async function stopRecording(): Promise<void> {
     const query = job ? `?job=${encodeURIComponent(job)}${saved ? "" : "&notes_unsaved=true"}` : "";
     await api("/api/record/stop" + query, { method: "POST" });
     haptic("success");
-    if (saved) toast(t("录音已保存，转写和纪要在后台进行，可以开始下一场", "Saved. Transcription and minutes continue in the background — you can start the next meeting"));
+    if (saved) toast(t("录音已保存，正在后台转写，可以开始下一场", "Recording saved. Transcription continues in the background. You can start the next meeting."));
     else toast(t("已停止录音。还有笔记未确认保存，请在退出前打开这段录音检查。", "Recording stopped. Reopen this recording and check unsaved notes before quitting."), true);
     if (btn.isConnected) {
       S.job = { state: "idle" };
