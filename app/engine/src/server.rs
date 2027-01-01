@@ -101,6 +101,8 @@ struct Live {
     job: String,
     recorder: Recorder,
     live: Option<LiveTranscriber>,
+    /// 本场开始时的引擎。录音途中切换模型、语言或热词只影响下一场。
+    engine: Arc<Engine>,
     hotwords: Vec<String>,
     /// 最后一次有人说话的时间（录音开始后的秒数）
     last_voice: f64,
@@ -333,8 +335,7 @@ impl AppState {
         let paths = self.model_paths();
         let kind = paths.active();
         let cfg = self.config();
-        // Fun-ASR-Nano 在加载时就要拿到热词；SenseVoice、Fun-ASR-Nano 加载时定下会议语言
-        let hot = if kind == AsrKind::FunAsrNano { cfg.hotwords } else { Vec::new() };
+        let hot = kind.recognition_terms(&cfg.hotwords);
         let lang = if kind.uses_language() { cfg.asr_language } else { String::new() };
         let current = || {
             self.engine
@@ -710,15 +711,19 @@ impl AppState {
     }
 
     /// 处理录音文件：解码 → 分段转写 → 存转写 → 生成纪要。
-    fn run_process(&self, id: &str, audio_path: &Path, dir: &Path, extra: &[String]) -> Result<(), String> {
-        let tr = self.run_transcribe(id, audio_path, dir)?;
+    fn run_process(&self, id: &str, audio_path: &Path, dir: &Path, extra: &[String], pinned: Option<Arc<Engine>>) -> Result<(), String> {
+        let tr = self.run_transcribe(id, audio_path, dir, pinned)?;
         self.run_auto_minutes(id, &tr, dir, extra)
     }
 
     /// 转写录音文件：解码 → 分段转写 → 存转写。
-    fn run_transcribe(&self, id: &str, audio_path: &Path, dir: &Path) -> Result<Transcript, String> {
+    /// 录音收尾失败重转时复用原引擎。独立导入、手动重转和合并才读取当前设置。
+    fn run_transcribe(&self, id: &str, audio_path: &Path, dir: &Path, pinned: Option<Arc<Engine>>) -> Result<Transcript, String> {
         self.update(id, |j| j.state = "loading".into());
-        let engine = self.engine()?;
+        let engine = match pinned {
+            Some(engine) => engine,
+            None => self.engine()?,
+        };
         self.update(id, |j| j.state = "transcribing".into());
         let samples = record::decode(&self.opt.recorder_bin, audio_path)?;
         let (tr, segments) = transcribe_segments(&engine, &samples, audio_path, |f| {
@@ -746,7 +751,7 @@ impl AppState {
     /// 返回合并后的转写（没有识别出语音时是错误，但合并本身已经完成）。
     fn run_merge(&self, id: &str, sources: &[PathBuf], dest: &Path, title: &str) -> Result<Transcript, String> {
         let transcribed = self.merge_files(id, sources, dest, title)?;
-        self.merged_transcript(id, dest, transcribed)
+        self.merged_transcript(id, dest, transcribed, None)
     }
 
     /// 合并的前一半：建好新会议，把原来的几场移到「已删除会议」。出错时什么都没动。
@@ -780,17 +785,25 @@ impl AppState {
     }
 
     /// 合并的后一半：拿到合并后的转写；有的段没转写时对合并后的录音整段转写。
-    fn merged_transcript(&self, id: &str, dest: &Path, transcribed: bool) -> Result<Transcript, String> {
+    fn merged_transcript(&self, id: &str, dest: &Path, transcribed: bool, pinned: Option<Arc<Engine>>) -> Result<Transcript, String> {
         if transcribed {
             Transcript::load(&dest.join(TRANSCRIPT_JSON)).map_err(|e| e.to_string())
         } else {
-            self.run_transcribe(id, &dest.join(AUDIO), dest)
+            self.run_transcribe(id, &dest.join(AUDIO), dest, pinned)
         }
     }
 
     /// 「接着录」结束：把刚录完的这一段（`part`，转写是 `part_tr`，还没转写时为 None）接到原来那场后面合成一场，
     /// 再按合成后的内容生成纪要。接不上（原来那场不见了、磁盘满了）时这一段照常单独保存、单独出纪要，并说明原因。
-    fn finish_continued(&self, id: &str, orig: &str, part: &Path, part_tr: Option<&Transcript>, extra: &[String]) -> Result<(), String> {
+    fn finish_continued(
+        &self,
+        id: &str,
+        orig: &str,
+        part: &Path,
+        part_tr: Option<&Transcript>,
+        extra: &[String],
+        engine: Arc<Engine>,
+    ) -> Result<(), String> {
         let joined = self
             .folder(orig)
             .map_err(|_| i18n::tr("原来那场会议找不到了", "the original meeting is gone").to_string())
@@ -808,7 +821,7 @@ impl AppState {
                     j.meeting = name;
                     j.merging.clear();
                 });
-                let tr = self.merged_transcript(id, &dest, transcribed)?;
+                let tr = self.merged_transcript(id, &dest, transcribed, Some(engine))?;
                 self.run_auto_minutes(id, &tr, &dest, extra)
             }
             Err(e) => {
@@ -822,8 +835,11 @@ impl AppState {
                     .to_string()
                 });
                 match part_tr {
-                    Some(tr) => self.run_auto_minutes(id, tr, part, extra),
-                    None => self.run_process(id, &part.join(AUDIO), part, extra),
+                    Some(tr) => {
+                        drop(engine);
+                        self.run_auto_minutes(id, tr, part, extra)
+                    }
+                    None => self.run_process(id, &part.join(AUDIO), part, extra, Some(engine)),
                 }
             }
         }
@@ -1935,7 +1951,7 @@ async fn post_process(
     let audio = meetings::find_audio(&dir).ok_or_else(|| bad(tr("没有录音文件", "No recording file")))?;
     let job = Job::new("process", &id, "loading");
     s.start_job(job.clone())?;
-    spawn_job(&s, &job.id, move |st, id| st.run_process(id, &audio, &dir, &[]));
+    spawn_job(&s, &job.id, move |st, id| st.run_process(id, &audio, &dir, &[], None));
     Ok(Json(job))
 }
 
@@ -2349,7 +2365,7 @@ async fn record_start(State(s): State<Shared>, Json(r): Json<RecordReq>) -> ApiR
             return Err(ApiError(StatusCode::INTERNAL_SERVER_ERROR, e));
         }
     };
-    let live = LiveTranscriber::start(engine, &dir, &recorder.sources);
+    let live = LiveTranscriber::start(Arc::clone(&engine), &dir, &recorder.sources);
     let minutes = Arc::new(Mutex::new(LiveMinutes::default()));
     job.sources = recorder.sources.clone();
     s.update(&job.id, |j| j.sources = job.sources.clone());
@@ -2357,6 +2373,7 @@ async fn record_start(State(s): State<Shared>, Json(r): Json<RecordReq>) -> ApiR
         job: job.id.clone(),
         recorder,
         live: Some(live),
+        engine,
         hotwords: r.hotwords,
         last_voice: 0.0,
         last_voice_audio: 0.0,
@@ -2681,7 +2698,7 @@ fn stop_recording(s: &Shared, only: Option<&str>, notice: Option<String>, keep_s
             }
         }
         st.update(id, |j| j.state = "finalizing".into());
-        let engine = st.engine()?;
+        let engine = live.engine;
         let final_audio = dir.join(AUDIO);
         // 原始音轨合成前先把最后几秒转完
         let result = live.live.take().map(|l| l.finish_segments(&engine, &final_audio));
@@ -2695,8 +2712,9 @@ fn stop_recording(s: &Shared, only: Option<&str>, notice: Option<String>, keep_s
                 drop(segments);
                 if let Some(orig) = &live.continue_of {
                     record::mixdown_keeping_wav(&dir, &final_audio)?;
-                    return st.finish_continued(id, orig, &dir, Some(&tr), &live.hotwords);
+                    return st.finish_continued(id, orig, &dir, Some(&tr), &live.hotwords, engine);
                 }
+                drop(engine); // 纪要生成期间不再占用已经切走的模型。
                 // 合成录音和生成纪要同时进行
                 let mix_dir = dir.clone();
                 let mixer =
@@ -2725,10 +2743,14 @@ fn stop_recording(s: &Shared, only: Option<&str>, notice: Option<String>, keep_s
                     // 原来那场有转写时，先把这一段单独转写好再去接：原来那场的转写（改过的说话人名字）不用重来。
                     // 原来那场没有转写（录音时 App 被关掉恢复出来的会议通常就是这样）时，合并后反正要整段重转，这里不白转一遍
                     let orig_transcribed = st.folder(orig).is_ok_and(|d| d.join(TRANSCRIPT_JSON).is_file());
-                    let tr = if orig_transcribed { Some(st.run_transcribe(id, &final_audio, &dir)?) } else { None };
-                    return st.finish_continued(id, orig, &dir, tr.as_ref(), &live.hotwords);
+                    let tr = if orig_transcribed {
+                        Some(st.run_transcribe(id, &final_audio, &dir, Some(Arc::clone(&engine)))?)
+                    } else {
+                        None
+                    };
+                    return st.finish_continued(id, orig, &dir, tr.as_ref(), &live.hotwords, engine);
                 }
-                st.run_process(id, &final_audio, &dir, &live.hotwords)
+                st.run_process(id, &final_audio, &dir, &live.hotwords, Some(engine))
             }
         }
     });
@@ -2889,7 +2911,7 @@ async fn import_file(State(s): State<Shared>, mut form: Multipart) -> ApiResult<
     std::fs::create_dir_all(&dir).map_err(|e| bad(e.to_string()))?;
     let audio = dir.join(format!("录音.{ext}"));
     std::fs::write(&audio, &data).map_err(|e| bad(e.to_string()))?;
-    spawn_job(&s, &job.id, move |st, id| st.run_process(id, &audio, &dir, &[]));
+    spawn_job(&s, &job.id, move |st, id| st.run_process(id, &audio, &dir, &[], None));
     Ok(Json(job))
 }
 
